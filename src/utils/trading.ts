@@ -1,0 +1,548 @@
+import type {
+  ConfluenceKey,
+  Direction,
+  KillzoneSession,
+  Pair,
+  RunnerStatus,
+  SetupGrade,
+  TradeEntry,
+} from '../types';
+
+export interface EatTimeStatus {
+  timeStr: string;
+  shortTimeStr: string;
+  timeFormatted: string;
+  dateKey: string;
+  session: KillzoneSession;
+  isKillzone: boolean;
+  countdownText: string;
+  countdownLabel: string;
+}
+
+export type EatSessionStatus = EatTimeStatus;
+
+export function getEatTimeAndKillzone(now: Date = new Date()): EatTimeStatus {
+  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+  const eatDate = new Date(utcMs + 3 * 3600000);
+
+  const year = eatDate.getFullYear();
+  const month = String(eatDate.getMonth() + 1).padStart(2, '0');
+  const day = String(eatDate.getDate()).padStart(2, '0');
+  const dateKey = `${year}-${month}-${day}`;
+
+  const hours = eatDate.getHours();
+  const minutes = eatDate.getMinutes();
+  const seconds = eatDate.getSeconds();
+  const totalMinutes = hours * 60 + minutes;
+
+  const shortTimeStr = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+  const timeStr = `${shortTimeStr}:${String(seconds).padStart(2, '0')} EAT`;
+
+  let session: KillzoneSession = 'Off-Session';
+  let isKillzone = false;
+  let targetMinute = 0;
+  let countdownPrefix = '';
+
+  if (totalMinutes >= 180 && totalMinutes < 540) {
+    session = 'Asian';
+    targetMinute = 600;
+    countdownPrefix = 'LDN in';
+  } else if (totalMinutes >= 600 && totalMinutes < 780) {
+    session = 'London Killzone';
+    isKillzone = true;
+    targetMinute = 780;
+    countdownPrefix = 'Ends in';
+  } else if (totalMinutes >= 900 && totalMinutes < 1080) {
+    session = 'New York Killzone';
+    isKillzone = true;
+    targetMinute = 1080;
+    countdownPrefix = 'Ends in';
+  } else {
+    session = 'Off-Session';
+    if (totalMinutes < 180) {
+      targetMinute = 180;
+      countdownPrefix = 'Asia in';
+    } else if (totalMinutes >= 540 && totalMinutes < 600) {
+      targetMinute = 600;
+      countdownPrefix = 'LDN in';
+    } else if (totalMinutes >= 780 && totalMinutes < 900) {
+      targetMinute = 900;
+      countdownPrefix = 'NY in';
+    } else {
+      targetMinute = 1440 + 180;
+      countdownPrefix = 'Asia in';
+    }
+  }
+
+  let diffMin = targetMinute - totalMinutes;
+  if (seconds > 0) diffMin = Math.max(0, diffMin - 1);
+  const remH = Math.floor(diffMin / 60);
+  const remM = diffMin % 60;
+  const countdownText =
+    remH > 0 ? `${countdownPrefix} ${remH}h ${remM}m` : `${countdownPrefix} ${remM}m`;
+
+  const timeFormatted = `${shortTimeStr} EAT`;
+
+  return {
+    timeStr,
+    shortTimeStr,
+    timeFormatted,
+    dateKey,
+    session,
+    isKillzone,
+    countdownText,
+    countdownLabel: countdownText,
+  };
+}
+
+export function calculateGrade(confluences: ConfluenceKey[]): SetupGrade {
+  if (confluences.length >= 4) return 'A+';
+  if (confluences.length === 3) return 'B';
+  return 'C';
+}
+
+export interface LotCalcResult {
+  lotSize: number;
+  riskUsd: number;
+  stopDistance: number;
+  stopLabel: string;
+  potential2R: number;
+  potential3R: number;
+}
+
+export function calculateLotSize(params: {
+  pair: Pair;
+  balance: number;
+  riskPercent: number;
+  entry: number;
+  stopLoss: number;
+}): LotCalcResult | null {
+  const { pair, balance, riskPercent, entry, stopLoss } = params;
+  if (
+    !Number.isFinite(balance) ||
+    !Number.isFinite(riskPercent) ||
+    !Number.isFinite(entry) ||
+    !Number.isFinite(stopLoss) ||
+    balance <= 0 ||
+    riskPercent <= 0 ||
+    entry <= 0 ||
+    stopLoss <= 0 ||
+    entry === stopLoss
+  ) {
+    return null;
+  }
+
+  const riskUsd = (balance * riskPercent) / 100;
+  const priceDiff = Math.abs(entry - stopLoss);
+
+  let riskPerStandardLot = 0;
+  let stopDistance = 0;
+  let stopLabel = '';
+
+  if (pair === 'EURUSD' || pair === 'GBPUSD') {
+    stopDistance = priceDiff / 0.0001;
+    riskPerStandardLot = stopDistance * 10;
+    stopLabel = `${stopDistance.toFixed(1)} pips`;
+  } else if (pair === 'XAUUSD') {
+    stopDistance = priceDiff;
+    riskPerStandardLot = priceDiff * 100;
+    stopLabel = `$${stopDistance.toFixed(2)} (${(stopDistance * 10).toFixed(0)} pips)`;
+  } else {
+    stopDistance = priceDiff;
+    riskPerStandardLot = priceDiff * 1;
+    stopLabel = `$${stopDistance.toFixed(1)} pts`;
+  }
+
+  if (riskPerStandardLot <= 0) return null;
+
+  const rawLot = riskUsd / riskPerStandardLot;
+  const lotSize = Math.max(0.01, Math.round(rawLot * 100) / 100);
+
+  return {
+    lotSize,
+    riskUsd: Math.round(riskUsd * 100) / 100,
+    stopDistance,
+    stopLabel,
+    potential2R: Math.round(riskUsd * 2 * 100) / 100,
+    potential3R: Math.round(riskUsd * 3 * 100) / 100,
+  };
+}
+
+export function calculatePlannedRR(
+  direction: Direction,
+  entry: number,
+  stopLoss: number,
+  takeProfit: number
+): number | null {
+  if (!entry || !stopLoss || !takeProfit || entry === stopLoss) return null;
+  const risk = Math.abs(entry - stopLoss);
+  const reward = direction === 'BUY' ? takeProfit - entry : entry - takeProfit;
+  if (risk <= 0) return null;
+  return Math.round((reward / risk) * 100) / 100;
+}
+
+export function calculatePartialBlendedR(params: {
+  tp1Percent: number;
+  tp1R: number;
+  runnerStatus: RunnerStatus;
+  fullTpR: number;
+}): number {
+  const tp1Frac = Math.max(0, Math.min(100, params.tp1Percent)) / 100;
+  const runnerFrac = 1 - tp1Frac;
+  let runnerR = 0;
+  if (params.runnerStatus === 'BE' || params.runnerStatus === 'OPEN') {
+    runnerR = 0;
+  } else if (params.runnerStatus === 'TP2') {
+    runnerR = Math.max(params.tp1R, params.fullTpR);
+  } else if (params.runnerStatus === 'STOPPED') {
+    runnerR = -1;
+  }
+  const blended = tp1Frac * params.tp1R + runnerFrac * runnerR;
+  return Math.round(blended * 100) / 100;
+}
+
+export interface JournalMetrics {
+  totalTrades: number;
+  wins: number;
+  partialWins: number;
+  losses: number;
+  netPnl: number;
+  winRate: number;
+  profitFactor: number;
+  avgRR: number;
+  expectancyUsd: number;
+  maxDrawdownUsd: number;
+  maxDrawdownPercent: number;
+  equityCurve: Array<{ label: string; equity: number; pnl: number; date: string; pair: Pair }>;
+  setupBreakdown: Array<{
+    tag: string;
+    trades: number;
+    wins: number;
+    winRate: number;
+    netPnl: number;
+  }>;
+}
+
+export function computeJournalMetrics(
+  trades: TradeEntry[],
+  startingBalance: number
+): JournalMetrics {
+  const chronological = [...trades].sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const totalTrades = chronological.length;
+
+  let netPnl = 0;
+  let grossProfit = 0;
+  let grossLoss = 0;
+  let wins = 0;
+  let partialWins = 0;
+  let losses = 0;
+  let rSum = 0;
+
+  let runningEquity = startingBalance;
+  let peakEquity = startingBalance;
+  let maxDrawdownUsd = 0;
+  let maxDrawdownPercent = 0;
+
+  const equityCurve: JournalMetrics['equityCurve'] = [];
+  const tagMap = new Map<string, { trades: number; wins: number; netPnl: number }>();
+
+  for (let i = 0; i < chronological.length; i++) {
+    const t = chronological[i];
+    netPnl += t.pnlUsd;
+    rSum += t.rMultiple;
+
+    if (t.pnlUsd > 0) grossProfit += t.pnlUsd;
+    else if (t.pnlUsd < 0) grossLoss += Math.abs(t.pnlUsd);
+
+    if (t.outcome === 'WIN') wins++;
+    else if (t.outcome === 'PARTIAL_WIN') partialWins++;
+    else if (t.outcome === 'LOSS') losses++;
+
+    runningEquity += t.pnlUsd;
+    if (runningEquity > peakEquity) peakEquity = runningEquity;
+    const ddUsd = peakEquity - runningEquity;
+    if (ddUsd > maxDrawdownUsd) {
+      maxDrawdownUsd = ddUsd;
+      maxDrawdownPercent = peakEquity > 0 ? (ddUsd / peakEquity) * 100 : 0;
+    }
+
+    equityCurve.push({
+      label: `#${i + 1}`,
+      equity: Math.round(runningEquity * 100) / 100,
+      pnl: Math.round(netPnl * 100) / 100,
+      date: t.tradeDate,
+      pair: t.pair,
+    });
+
+    const tagEntry = tagMap.get(t.setupTag) ?? { trades: 0, wins: 0, netPnl: 0 };
+    tagEntry.trades += 1;
+    if (t.outcome === 'WIN' || t.outcome === 'PARTIAL_WIN') tagEntry.wins += 1;
+    tagEntry.netPnl += t.pnlUsd;
+    tagMap.set(t.setupTag, tagEntry);
+  }
+
+  const totalWins = wins + partialWins;
+  const winRate = totalTrades > 0 ? (totalWins / totalTrades) * 100 : 0;
+  const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? 99.9 : 0;
+  const avgRR = totalTrades > 0 ? rSum / totalTrades : 0;
+  const expectancyUsd = totalTrades > 0 ? netPnl / totalTrades : 0;
+
+  const setupBreakdown = Array.from(tagMap.entries())
+    .map(([tag, stat]) => ({
+      tag,
+      trades: stat.trades,
+      wins: stat.wins,
+      winRate: stat.trades > 0 ? (stat.wins / stat.trades) * 100 : 0,
+      netPnl: Math.round(stat.netPnl * 100) / 100,
+    }))
+    .sort((a, b) => b.netPnl - a.netPnl);
+
+  return {
+    totalTrades,
+    wins,
+    partialWins,
+    losses,
+    netPnl: Math.round(netPnl * 100) / 100,
+    winRate: Math.round(winRate * 10) / 10,
+    profitFactor: Math.round(profitFactor * 100) / 100,
+    avgRR: Math.round(avgRR * 100) / 100,
+    expectancyUsd: Math.round(expectancyUsd * 100) / 100,
+    maxDrawdownUsd: Math.round(maxDrawdownUsd * 100) / 100,
+    maxDrawdownPercent: Math.round(maxDrawdownPercent * 100) / 100,
+    equityCurve,
+    setupBreakdown,
+  };
+}
+
+export async function compressImageToDataUrl(
+  file: File,
+  maxWidth = 1200,
+  maxDataUrlLength = 275000
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        let currentWidth = img.width > maxWidth ? maxWidth : img.width;
+        let currentHeight = Math.round((img.height * currentWidth) / img.width);
+        const qualities = [0.78, 0.65, 0.52, 0.4];
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(currentWidth));
+          canvas.height = Math.max(1, Math.round(currentHeight));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas context unavailable.'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          for (const q of qualities) {
+            const url = canvas.toDataURL('image/jpeg', q);
+            if (url.length <= maxDataUrlLength) {
+              resolve(url);
+              return;
+            }
+          }
+          currentWidth = Math.round(currentWidth * 0.72);
+          currentHeight = Math.round(currentHeight * 0.72);
+        }
+
+        const fallbackCanvas = document.createElement('canvas');
+        fallbackCanvas.width = Math.max(1, Math.round(currentWidth));
+        fallbackCanvas.height = Math.max(1, Math.round(currentHeight));
+        const fCtx = fallbackCanvas.getContext('2d');
+        if (!fCtx) {
+          reject(new Error('Canvas context unavailable.'));
+          return;
+        }
+        fCtx.drawImage(img, 0, 0, fallbackCanvas.width, fallbackCanvas.height);
+        resolve(fallbackCanvas.toDataURL('image/jpeg', 0.4));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function formatPrice(
+  pair: Pair | 'GENERAL' | string,
+  price: number | null | undefined
+): string {
+  if (price === null || price === undefined || !Number.isFinite(price)) return '—';
+  if (pair === 'EURUSD' || pair === 'GBPUSD') return price.toFixed(5);
+  if (pair === 'XAUUSD') return price.toFixed(2);
+  if (pair === 'BTC') return price.toFixed(1);
+  return price < 10 ? price.toFixed(5) : price.toFixed(2);
+}
+
+export function formatCurrency(amount: number, showSign = false): string {
+  const formatted = Math.abs(amount).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (amount < 0) return `-$${formatted}`;
+  if (amount > 0 && showSign) return `+$${formatted}`;
+  return `$${formatted}`;
+}
+
+export interface MistakeStat {
+  tag: string;
+  trades: number;
+  losses: number;
+  netPnl: number;
+  costUsd: number;
+}
+
+export interface MistakeBreakdownSummary {
+  totalMistakeTrades: number;
+  totalMistakeCostUsd: number;
+  netMistakePnl: number;
+  cleanTrades: number;
+  cleanWinRate: number;
+  mistakeWinRate: number;
+  byTag: MistakeStat[];
+}
+
+export function computeMistakeBreakdown(trades: TradeEntry[]): MistakeBreakdownSummary {
+  const tagMap = new Map<
+    string,
+    { trades: number; losses: number; netPnl: number; costUsd: number }
+  >();
+
+  let totalMistakeTrades = 0;
+  let totalMistakeCostUsd = 0;
+  let netMistakePnl = 0;
+  let mistakeWins = 0;
+  let cleanTrades = 0;
+  let cleanWins = 0;
+
+  for (const t of trades) {
+    const mistakes = Array.isArray(t.mistakes) ? t.mistakes.filter(Boolean) : [];
+    const isWin = t.outcome === 'WIN' || t.outcome === 'PARTIAL_WIN';
+
+    if (mistakes.length === 0) {
+      cleanTrades += 1;
+      if (isWin) cleanWins += 1;
+      continue;
+    }
+
+    totalMistakeTrades += 1;
+    netMistakePnl += t.pnlUsd;
+    if (isWin) mistakeWins += 1;
+    if (t.pnlUsd < 0) {
+      totalMistakeCostUsd += Math.abs(t.pnlUsd);
+    }
+
+    for (const tag of mistakes) {
+      const entry = tagMap.get(tag) ?? { trades: 0, losses: 0, netPnl: 0, costUsd: 0 };
+      entry.trades += 1;
+      if (t.pnlUsd < 0) {
+        entry.losses += 1;
+        entry.costUsd += Math.abs(t.pnlUsd);
+      }
+      entry.netPnl += t.pnlUsd;
+      tagMap.set(tag, entry);
+    }
+  }
+
+  const byTag = Array.from(tagMap.entries())
+    .map(([tag, stat]) => ({
+      tag,
+      trades: stat.trades,
+      losses: stat.losses,
+      netPnl: Math.round(stat.netPnl * 100) / 100,
+      costUsd: Math.round(stat.costUsd * 100) / 100,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.trades - a.trades);
+
+  return {
+    totalMistakeTrades,
+    totalMistakeCostUsd: Math.round(totalMistakeCostUsd * 100) / 100,
+    netMistakePnl: Math.round(netMistakePnl * 100) / 100,
+    cleanTrades,
+    cleanWinRate: cleanTrades > 0 ? Math.round((cleanWins / cleanTrades) * 1000) / 10 : 0,
+    mistakeWinRate:
+      totalMistakeTrades > 0 ? Math.round((mistakeWins / totalMistakeTrades) * 1000) / 10 : 0,
+    byTag,
+  };
+}
+
+export function exportTradesToCsv(trades: TradeEntry[]): void {
+  const headers = [
+    'Date',
+    'Account',
+    'Pair',
+    'Direction',
+    'Session',
+    'Grade',
+    'Setup',
+    'Entry',
+    'StopLoss',
+    'TakeProfit',
+    'LotSize',
+    'RiskPct',
+    'Outcome',
+    'RMultiple',
+    'PnL_USD',
+    'PartialClose',
+    'TP1_Pct',
+    'TP1_R',
+    'RunnerStatus',
+    'Confluences',
+    'Mistakes',
+    'Notes',
+  ];
+
+  const escapeCsv = (val: unknown) => {
+    const str = String(val ?? '');
+    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const rows = trades.map((t) =>
+    [
+      t.tradeDate,
+      t.accountType ?? 'LIVE',
+      t.pair,
+      t.direction,
+      t.session,
+      t.grade,
+      t.setupTag,
+      t.entryPrice,
+      t.stopLoss,
+      t.takeProfit,
+      t.lotSize,
+      t.riskPercent,
+      t.outcome,
+      t.rMultiple,
+      t.pnlUsd,
+      t.partialCloseEnabled ? 'Yes' : 'No',
+      t.partialTp1Percent ?? '',
+      t.partialTp1R ?? '',
+      t.runnerStatus ?? '',
+      t.confluences.join(' | '),
+      (t.mistakes ?? []).join(' | '),
+      t.notes ?? '',
+    ]
+      .map(escapeCsv)
+      .join(',')
+  );
+
+  const csv = [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `josh-fx-book-trades-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

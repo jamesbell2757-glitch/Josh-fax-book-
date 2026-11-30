@@ -1,0 +1,335 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile for Josh FX Book authenticated via Google.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "RiskSettings": {
+      "title": "RiskSettings",
+      "description": "User risk management and daily drawdown guard rules.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountBalance": {
+          "type": "number"
+        },
+        "defaultRiskPercent": {
+          "type": "number"
+        },
+        "maxDailyLossUsd": {
+          "type": "number"
+        },
+        "maxTradesPerDay": {
+          "type": "integer"
+        },
+        "activeAccountType": {
+          "type": "string",
+          "enum": ["LIVE", "PROP_FIRM", "BACKTEST"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "accountBalance", "defaultRiskPercent", "maxDailyLossUsd", "maxTradesPerDay", "updatedAt"]
+    },
+    "TradeEntry": {
+      "title": "TradeEntry",
+      "description": "A logged FX/Crypto SMC trade entry with confluence grading, optional mistake tags, and optional partial close details.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["LIVE", "PROP_FIRM", "BACKTEST"]
+        },
+        "pair": {
+          "type": "string",
+          "enum": ["XAUUSD", "BTC", "EURUSD", "GBPUSD"]
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "session": {
+          "type": "string",
+          "enum": ["Asian", "London Killzone", "New York Killzone", "Off-Session"]
+        },
+        "entryPrice": {
+          "type": "number"
+        },
+        "stopLoss": {
+          "type": "number"
+        },
+        "takeProfit": {
+          "type": "number"
+        },
+        "lotSize": {
+          "type": "number"
+        },
+        "riskPercent": {
+          "type": "number"
+        },
+        "pnlUsd": {
+          "type": "number"
+        },
+        "rMultiple": {
+          "type": "number"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["WIN", "PARTIAL_WIN", "LOSS", "BE"]
+        },
+        "partialCloseEnabled": {
+          "type": "boolean"
+        },
+        "partialTp1Percent": {
+          "type": "number"
+        },
+        "partialTp1R": {
+          "type": "number"
+        },
+        "runnerStatus": {
+          "type": "string",
+          "enum": ["BE", "TP2", "STOPPED", "OPEN"]
+        },
+        "setupTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "confluences": {
+          "type": "array",
+          "maxItems": 5
+        },
+        "mistakes": {
+          "type": "array",
+          "maxItems": 7
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["A+", "B", "C"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "mt5Screenshot": {
+          "type": "string",
+          "maxLength": 300000
+        },
+        "tvScreenshot": {
+          "type": "string",
+          "maxLength": 300000
+        },
+        "tradeDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "pair",
+        "direction",
+        "session",
+        "entryPrice",
+        "stopLoss",
+        "takeProfit",
+        "lotSize",
+        "riskPercent",
+        "pnlUsd",
+        "rMultiple",
+        "outcome",
+        "partialCloseEnabled",
+        "setupTag",
+        "confluences",
+        "grade",
+        "tradeDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyBiasNote": {
+      "title": "DailyBiasNote",
+      "description": "Daily HTF bias and high-impact EAT news reminder for a trading day.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "bias": {
+          "type": "string",
+          "enum": ["BULLISH", "BEARISH", "NEUTRAL"]
+        },
+        "htfNotes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "newsEvents": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "dateKey", "bias", "htfNotes", "newsEvents", "updatedAt"]
+    },
+    "PlaybookModel": {
+      "title": "PlaybookModel",
+      "description": "Saved A+ SMC setup model with session rules, minimum R:R, and entry criteria.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "setupTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "sessionRule": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "minRR": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "entryCriteria": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "riskRule": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "setupTag",
+        "sessionRule",
+        "minRR",
+        "entryCriteria",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/RiskSettings" },
+      "description": "User risk and daily drawdown guard configuration (settingId = 'risk')."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeEntry" },
+      "description": "Logged trades belonging exclusively to userId."
+    },
+    "/users/{userId}/dailyBias/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyBiasNote" },
+      "description": "Daily HTF bias and news notes keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/playbooks/{playbookId}": {
+      "schema": { "$ref": "#/entities/PlaybookModel" },
+      "description": "Saved SMC Playbook setup models belonging exclusively to userId."
+    }
+  }
+}

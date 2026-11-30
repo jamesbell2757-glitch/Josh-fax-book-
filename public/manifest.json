@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "Josh FX Book",
+  "short_name": "Josh FX",
+  "description": "Mobile-first SMC trading journal, live EAT killzone tracker, MT5 lot size calculator, and JK chart analyst.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#090D16",
+  "background_color": "#090D16",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

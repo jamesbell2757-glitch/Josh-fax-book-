@@ -1,0 +1,249 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny all reads and writes
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRiskSettings(data, userId) {
+      return data.keys().hasAll(['userId', 'accountBalance', 'defaultRiskPercent', 'maxDailyLossUsd', 'maxTradesPerDay', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'accountBalance', 'defaultRiskPercent', 'maxDailyLossUsd', 'maxTradesPerDay', 'activeAccountType', 'updatedAt'])
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.accountBalance is number && data.accountBalance >= 0 && data.accountBalance <= 100000000
+        && data.defaultRiskPercent is number && data.defaultRiskPercent >= 0.05 && data.defaultRiskPercent <= 100
+        && data.maxDailyLossUsd is number && data.maxDailyLossUsd >= 0 && data.maxDailyLossUsd <= 100000000
+        && data.maxTradesPerDay is int && data.maxTradesPerDay >= 1 && data.maxTradesPerDay <= 100
+        && (!('activeAccountType' in data) || (data.activeAccountType in ['LIVE', 'PROP_FIRM', 'BACKTEST']))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTradeEntry(data, userId, tradeId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'pair', 'direction', 'session',
+          'entryPrice', 'stopLoss', 'takeProfit', 'lotSize', 'riskPercent',
+          'pnlUsd', 'rMultiple', 'outcome', 'partialCloseEnabled',
+          'setupTag', 'confluences', 'grade', 'tradeDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'accountType', 'pair', 'direction', 'session',
+          'entryPrice', 'stopLoss', 'takeProfit', 'lotSize', 'riskPercent',
+          'pnlUsd', 'rMultiple', 'outcome', 'partialCloseEnabled',
+          'partialTp1Percent', 'partialTp1R', 'runnerStatus',
+          'setupTag', 'confluences', 'mistakes', 'grade', 'notes',
+          'mt5Screenshot', 'tvScreenshot', 'tradeDate', 'createdAt', 'updatedAt'
+        ])
+        && data.id == tradeId && isValidId(data.id)
+        && data.userId == userId && isValidId(data.userId)
+        && (!('accountType' in data) || (data.accountType in ['LIVE', 'PROP_FIRM', 'BACKTEST']))
+        && data.pair in ['XAUUSD', 'BTC', 'EURUSD', 'GBPUSD']
+        && data.direction in ['BUY', 'SELL']
+        && data.session in ['Asian', 'London Killzone', 'New York Killzone', 'Off-Session']
+        && data.entryPrice is number && data.entryPrice > 0 && data.entryPrice < 10000000
+        && data.stopLoss is number && data.stopLoss > 0 && data.stopLoss < 10000000
+        && data.takeProfit is number && data.takeProfit > 0 && data.takeProfit < 10000000
+        && data.lotSize is number && data.lotSize > 0 && data.lotSize <= 1000
+        && data.riskPercent is number && data.riskPercent >= 0 && data.riskPercent <= 100
+        && data.pnlUsd is number && data.pnlUsd >= -10000000 && data.pnlUsd <= 10000000
+        && data.rMultiple is number && data.rMultiple >= -100 && data.rMultiple <= 100
+        && data.outcome in ['WIN', 'PARTIAL_WIN', 'LOSS', 'BE']
+        && data.partialCloseEnabled is bool
+        && (!('partialTp1Percent' in data) || (data.partialTp1Percent is number && data.partialTp1Percent >= 0 && data.partialTp1Percent <= 100))
+        && (!('partialTp1R' in data) || (data.partialTp1R is number && data.partialTp1R >= -50 && data.partialTp1R <= 100))
+        && (!('runnerStatus' in data) || (data.runnerStatus in ['BE', 'TP2', 'STOPPED', 'OPEN']))
+        && data.setupTag is string && data.setupTag.size() >= 1 && data.setupTag.size() <= 60
+        && data.confluences is list && data.confluences.size() <= 5
+        && (data.confluences.size() == 0 || (data.confluences[0] is string && data.confluences[0].size() <= 60))
+        && (!('mistakes' in data) || (data.mistakes is list && data.mistakes.size() <= 7 && (data.mistakes.size() == 0 || (data.mistakes[0] is string && data.mistakes[0].size() <= 40))))
+        && data.grade in ['A+', 'B', 'C']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && (!('mt5Screenshot' in data) || (data.mt5Screenshot is string && data.mt5Screenshot.size() <= 300000))
+        && (!('tvScreenshot' in data) || (data.tvScreenshot is string && data.tvScreenshot.size() <= 300000))
+        && data.tradeDate is string && data.tradeDate.size() == 10 && data.tradeDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlaybookModel(data, userId, playbookId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'name', 'setupTag', 'sessionRule', 'minRR', 'entryCriteria', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'name', 'setupTag', 'sessionRule', 'minRR', 'entryCriteria', 'riskRule', 'createdAt', 'updatedAt'
+        ])
+        && data.id == playbookId && isValidId(data.id)
+        && data.userId == userId && isValidId(data.userId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.setupTag is string && data.setupTag.size() >= 1 && data.setupTag.size() <= 60
+        && data.sessionRule is string && data.sessionRule.size() >= 1 && data.sessionRule.size() <= 80
+        && data.minRR is string && data.minRR.size() >= 1 && data.minRR.size() <= 20
+        && data.entryCriteria is string && data.entryCriteria.size() >= 1 && data.entryCriteria.size() <= 600
+        && (!('riskRule' in data) || (data.riskRule is string && data.riskRule.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyBias(data, userId, dateKey) {
+      return data.keys().hasAll(['userId', 'dateKey', 'bias', 'htfNotes', 'newsEvents', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'dateKey', 'bias', 'htfNotes', 'newsEvents', 'updatedAt'])
+        && data.userId == userId && isValidId(data.userId)
+        && data.dateKey == dateKey && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.bias in ['BULLISH', 'BEARISH', 'NEUTRAL']
+        && data.htfNotes is string && data.htfNotes.size() <= 1500
+        && data.newsEvents is string && data.newsEvents.size() <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection check path
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // User profile (PII strictly owner-only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+
+      // Risk & Daily Drawdown Settings
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && settingId == 'risk' && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'risk'
+          && isOwner(userId)
+          && isValidRiskSettings(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'risk'
+          && isOwner(userId)
+          && isValidRiskSettings(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountBalance', 'defaultRiskPercent', 'maxDailyLossUsd', 'maxTradesPerDay', 'activeAccountType', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // Logged Trades
+      match /trades/{tradeId} {
+        allow get: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(tradeId)
+          && isOwner(userId)
+          && isValidTradeEntry(incoming(), userId, tradeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(tradeId)
+          && isOwner(userId)
+          && isValidTradeEntry(incoming(), userId, tradeId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountType', 'pair', 'direction', 'session', 'entryPrice', 'stopLoss', 'takeProfit',
+            'lotSize', 'riskPercent', 'pnlUsd', 'rMultiple', 'outcome',
+            'partialCloseEnabled', 'partialTp1Percent', 'partialTp1R', 'runnerStatus',
+            'setupTag', 'confluences', 'mistakes', 'grade', 'notes',
+            'mt5Screenshot', 'tvScreenshot', 'tradeDate', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+      }
+
+      // Daily HTF Bias & EAT News Notes
+      match /dailyBias/{dateKey} {
+        allow get: if isValidId(userId) && isValidId(dateKey) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(dateKey)
+          && isOwner(userId)
+          && isValidDailyBias(incoming(), userId, dateKey)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(dateKey)
+          && isOwner(userId)
+          && isValidDailyBias(incoming(), userId, dateKey)
+          && incoming().userId == existing().userId
+          && incoming().dateKey == existing().dateKey
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['bias', 'htfNotes', 'newsEvents', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(dateKey) && isOwner(userId);
+      }
+
+      // Saved SMC Playbook Setup Models
+      match /playbooks/{playbookId} {
+        allow get: if isValidId(userId) && isValidId(playbookId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(playbookId)
+          && isOwner(userId)
+          && isValidPlaybookModel(incoming(), userId, playbookId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(playbookId)
+          && isOwner(userId)
+          && isValidPlaybookModel(incoming(), userId, playbookId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'setupTag', 'sessionRule', 'minRR', 'entryCriteria', 'riskRule', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(playbookId) && isOwner(userId);
+      }
+    }
+  }
+}
