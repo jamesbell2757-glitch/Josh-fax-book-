@@ -40,6 +40,14 @@ function resolvePair(raw: string | undefined): Pair {
 
 function formatClientErrorText(raw: string): string {
   const upper = raw.toUpperCase();
+  if (
+    upper.includes('LOAD FAILED') ||
+    upper.includes('FAILED TO FETCH') ||
+    upper.includes('NETWORKERROR') ||
+    upper.includes('NETWORK ERROR')
+  ) {
+    return 'Connection interrupted before JK could reply. Check your connection and tap Retry.';
+  }
   if (upper.includes('503') || upper.includes('UNAVAILABLE') || upper.includes('HIGH DEMAND')) {
     return 'JK is experiencing temporary high demand right now. Please tap Retry in a moment.';
   }
@@ -83,17 +91,24 @@ export const JKAssistantView: React.FC<JKAssistantViewProps> = ({
     setLoading(true);
 
     try {
-      const payloadMessages = historyToSend
+      const validHistory = historyToSend
         .filter((m) => !m.isError && (m.role === 'user' || Boolean(m.analysis)))
-        .slice(-10)
-        .map((m) => ({
-          role: m.role,
-          text:
-            m.role === 'model' && m.analysis
-              ? `${m.analysis.bias}\nStructure: ${m.analysis.marketStructure}\nZones: ${m.analysis.orderBlocksAndFvgs}\nLiquidity: ${m.analysis.liquidity}\nPlan: ${m.analysis.tradePlan.summary}`
-              : m.text,
-          imageDataUrl: m.imageDataUrl,
-        }));
+        .slice(-10);
+      let lastImageIdx = -1;
+      for (let i = validHistory.length - 1; i >= 0; i--) {
+        if (validHistory[i].imageDataUrl) {
+          lastImageIdx = i;
+          break;
+        }
+      }
+      const payloadMessages = validHistory.map((m, idx) => ({
+        role: m.role,
+        text:
+          m.role === 'model' && m.analysis
+            ? `${m.analysis.bias}\nStructure: ${m.analysis.marketStructure}\nZones: ${m.analysis.orderBlocksAndFvgs}\nLiquidity: ${m.analysis.liquidity}\nPlan: ${m.analysis.tradePlan.summary}`
+            : m.text,
+        imageDataUrl: idx === lastImageIdx ? m.imageDataUrl : undefined,
+      }));
 
       const resp = await fetch('/api/jk/analyze', {
         method: 'POST',

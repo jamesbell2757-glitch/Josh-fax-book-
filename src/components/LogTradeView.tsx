@@ -320,7 +320,7 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageDataUrl: compressed }),
       });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         throw new Error(data.error || 'Could not scan MT5 screenshot.');
       }
@@ -389,10 +389,12 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
 
       setScanBanner(scan.summary);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const upper = msg.toUpperCase();
       setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to scan MT5 screenshot, but image was attached.'
+        upper.includes('LOAD FAILED') || upper.includes('FAILED TO FETCH')
+          ? 'Connection interrupted while scanning the MT5 screenshot. Please try again.'
+          : msg || 'Unable to scan MT5 screenshot, but image was attached.'
       );
     } finally {
       setScanningMt5(false);

@@ -30,7 +30,7 @@ async function startServer() {
         }
         const patched = result.code.replace(
           /let wsTransport = createWebSocketModuleRunnerTransport\(\{[\s\S]*?\}\);/,
-          'let wsTransport = { async connect() {}, disconnect() {}, send() {} };'
+          'let wsTransport = { connect() {}, disconnect() {}, send() {} };'
         );
         res.setHeader('Content-Type', 'application/javascript');
         res.send(patched);

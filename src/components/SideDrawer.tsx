@@ -263,8 +263,12 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
       }
       setCoachReview(data.review);
     } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      const upper = msg.toUpperCase();
       setCoachError(
-        err instanceof Error ? err.message : 'Unable to reach AI Habit Coach.'
+        upper.includes('LOAD FAILED') || upper.includes('FAILED TO FETCH')
+          ? 'Connection interrupted while running the AI Habit Coach. Please try again.'
+          : msg || 'Unable to reach AI Habit Coach.'
       );
     } finally {
       setCoachLoading(false);
