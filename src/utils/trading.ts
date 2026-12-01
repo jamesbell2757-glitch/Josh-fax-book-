@@ -326,8 +326,9 @@ export async function compressImageToDataUrl(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file.'));
       img.onload = () => {
-        let currentWidth = img.width > maxWidth ? maxWidth : img.width;
-        let currentHeight = Math.round((img.height * currentWidth) / img.width);
+        const scale = Math.min(1, maxWidth / Math.max(img.width, img.height));
+        let currentWidth = Math.max(1, Math.round(img.width * scale));
+        let currentHeight = Math.max(1, Math.round(img.height * scale));
         const qualities = [0.78, 0.65, 0.52, 0.4];
 
         for (let attempt = 0; attempt < 2; attempt++) {

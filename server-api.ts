@@ -1,4 +1,3 @@
-import express from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 function getServerGeminiKey(): string | undefined {
@@ -13,6 +12,7 @@ function createAiClient() {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: 22000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -71,18 +71,31 @@ function parseAiErrorPayload(err: unknown): { code?: number; status?: string; me
 
 function isTransientAiError(err: unknown): boolean {
   const parsed = parseAiErrorPayload(err);
-  if (parsed.code === 503 || parsed.code === 429 || parsed.code === 500 || parsed.code === 502) {
+  if (
+    parsed.code === 503 ||
+    parsed.code === 504 ||
+    parsed.code === 429 ||
+    parsed.code === 500 ||
+    parsed.code === 502
+  ) {
     return true;
   }
   const combined = `${parsed.status ?? ''} ${parsed.message}`.toUpperCase();
   return (
     combined.includes('503') ||
+    combined.includes('504') ||
     combined.includes('429') ||
     combined.includes('UNAVAILABLE') ||
     combined.includes('RESOURCE_EXHAUSTED') ||
     combined.includes('HIGH DEMAND') ||
     combined.includes('OVERLOADED') ||
-    combined.includes('TRY AGAIN LATER')
+    combined.includes('TRY AGAIN LATER') ||
+    combined.includes('FETCH FAILED') ||
+    combined.includes('ETIMEDOUT') ||
+    combined.includes('ECONNRESET') ||
+    combined.includes('TIMEOUT') ||
+    combined.includes('ABORT') ||
+    combined.includes('SOCKET')
   );
 }
 
@@ -92,9 +105,14 @@ function formatCleanAiError(err: unknown, fallback: string): { status: number; m
 
   if (
     parsed.code === 503 ||
+    parsed.code === 504 ||
     combined.includes('UNAVAILABLE') ||
     combined.includes('HIGH DEMAND') ||
-    combined.includes('OVERLOADED')
+    combined.includes('OVERLOADED') ||
+    combined.includes('FETCH FAILED') ||
+    combined.includes('TIMEOUT') ||
+    combined.includes('ABORT') ||
+    combined.includes('ECONNRESET')
   ) {
     return {
       status: 503,
@@ -126,8 +144,8 @@ async function generateJsonWithResilience(
 ): Promise<string> {
   const attempts: Array<{ model: string; thinkingLevel?: ThinkingLevel; delayMs: number }> = [
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, delayMs: 0 },
-    { model: 'gemini-4-hydrogen', delayMs: 600 },
-    { model: 'gemini-3.1-flash-lite', delayMs: 600 },
+    { model: 'gemini-4-hydrogen', delayMs: 400 },
+    { model: 'gemini-3.1-flash-lite', delayMs: 400 },
   ];
 
   let lastError: unknown;
@@ -143,6 +161,7 @@ async function generateJsonWithResilience(
         model: attempt.model,
         contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
         config: {
+          abortSignal: AbortSignal.timeout(22000),
           systemInstruction: params.systemInstruction,
           ...(attempt.thinkingLevel
             ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
@@ -488,26 +507,4 @@ Read the uploaded MT5 mobile or desktop screenshot accurately and extract:
     const formatted = formatCleanAiError(err, 'Failed to scan MT5 screenshot.');
     return { status: formatted.status, payload: { error: formatted.message } };
   }
-}
-
-export function createApiApp() {
-  const app = express();
-  app.use(express.json({ limit: '16mb' }));
-
-  app.post('/api/jk/analyze', async (req, res) => {
-    const result = await analyzeJkSetup(req.body);
-    res.status(result.status).json(result.payload);
-  });
-
-  app.post('/api/coach/review', async (req, res) => {
-    const result = await reviewHabitCoach(req.body);
-    res.status(result.status).json(result.payload);
-  });
-
-  app.post('/api/mt5/scan', async (req, res) => {
-    const result = await scanMt5Screenshot(req.body);
-    res.status(result.status).json(result.payload);
-  });
-
-  return app;
 }

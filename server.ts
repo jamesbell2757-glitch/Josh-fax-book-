@@ -2,13 +2,34 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createApiApp } from './server-api.ts';
+import {
+  analyzeJkSetup,
+  reviewHabitCoach,
+  scanMt5Screenshot,
+} from './server-api.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = createApiApp();
+const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+
+app.use(express.json({ limit: '16mb' }));
+
+app.post('/api/jk/analyze', async (req, res) => {
+  const result = await analyzeJkSetup(req.body);
+  res.status(result.status).json(result.payload);
+});
+
+app.post('/api/coach/review', async (req, res) => {
+  const result = await reviewHabitCoach(req.body);
+  res.status(result.status).json(result.payload);
+});
+
+app.post('/api/mt5/scan', async (req, res) => {
+  const result = await scanMt5Screenshot(req.body);
+  res.status(result.status).json(result.payload);
+});
 
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
