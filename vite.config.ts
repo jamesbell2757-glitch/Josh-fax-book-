@@ -19,7 +19,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'Josh FX Book',
           short_name: 'Josh FX',
-          description: 'Mobile-first SMC forex and crypto trading journal, risk guard, live EAT killzone tracker, and JK chart analyst.',
+          description: 'Mobile-first SMC forex and crypto trading journal, risk guard, live EAT killzone tracker, and offline logging.',
           theme_color: '#090D16',
           background_color: '#090D16',
           display: 'standalone',
@@ -47,9 +47,13 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          clientsClaim: true,
+          skipWaiting: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -73,6 +77,20 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/lh3\.googleusercontent\.com\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'google-avatar-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

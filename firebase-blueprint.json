@@ -93,7 +93,8 @@
         },
         "pair": {
           "type": "string",
-          "enum": ["XAUUSD", "BTC", "EURUSD", "GBPUSD"]
+          "minLength": 2,
+          "maxLength": 20
         },
         "direction": {
           "type": "string",
@@ -156,7 +157,7 @@
         },
         "grade": {
           "type": "string",
-          "enum": ["A+", "B", "C"]
+          "enum": ["A+", "A", "B", "C"]
         },
         "notes": {
           "type": "string",
@@ -169,6 +170,10 @@
         "tvScreenshot": {
           "type": "string",
           "maxLength": 300000
+        },
+        "externalTicketId": {
+          "type": "string",
+          "maxLength": 80
         },
         "tradeDate": {
           "type": "string",

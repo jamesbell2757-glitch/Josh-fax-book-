@@ -30,7 +30,6 @@ import type {
   AccountType,
   AppTab,
   DailyBiasNote,
-  JKMessage,
   KillzoneSession,
   PlaybookModel,
   PrefillTradeSetup,
@@ -41,13 +40,16 @@ import {
   exportTradesToCsv,
   getEatTimeAndKillzone,
 } from './utils/trading';
+import {
+  buildTradeFingerprint,
+  type ImportedTradeDraft,
+} from './utils/mt5Parser';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TopHeader } from './components/TopHeader';
 import { BottomNav } from './components/BottomNav';
 import { SideDrawer, type DrawerSection } from './components/SideDrawer';
 import { JournalView } from './components/JournalView';
 import { LogTradeView } from './components/LogTradeView';
-import { JKAssistantView } from './components/JKAssistantView';
 import { CalendarView } from './components/CalendarView';
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 
@@ -56,6 +58,41 @@ const LOCAL_RISK_KEY = 'josh_fx_book_risk_v1';
 const LOCAL_BIAS_KEY = 'josh_fx_book_bias_v1';
 const LOCAL_PLAYBOOKS_KEY = 'josh_fx_book_playbooks_v1';
 const LOCAL_ACCOUNT_MODE_KEY = 'josh_fx_book_account_mode_v1';
+const LOCAL_OFFLINE_READY_KEY = 'josh_fx_book_offline_ready_v1';
+
+function isOfflineFirestoreError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('network-request-failed')
+  );
+}
+
+async function runFirestoreMutation(
+  promise: Promise<void>,
+  opType: OperationType,
+  path: string
+): Promise<void> {
+  const guarded = promise.catch((err) => {
+    if (isOfflineFirestoreError(err)) return;
+    handleFirestoreError(err, opType, path);
+  });
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+
+  await Promise.race([
+    guarded,
+    new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+  ]);
+}
 
 const DEFAULT_RISK: RiskSettings = {
   accountBalance: 10000,
@@ -151,7 +188,15 @@ export default function App() {
     })
   );
 
-  const [jkMessages, setJkMessages] = useState<JKMessage[]>([]);
+  const [offlineReady, setOfflineReady] = useState<boolean>(() => {
+    const saved = localStorage.getItem(LOCAL_OFFLINE_READY_KEY) === '1';
+    const hasController =
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      Boolean(navigator.serviceWorker.controller);
+    return saved || hasController;
+  });
+  const [offlineReadyToast, setOfflineReadyToast] = useState(false);
   const [prefillSetup, setPrefillSetup] = useState<PrefillTradeSetup | null>(null);
   const [logInitialDate, setLogInitialDate] = useState<string | null>(null);
 
@@ -168,13 +213,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
+    const handleOnline = () => {
+      setIsOnline(true);
+      testFirestoreConnection();
+    };
     const handleOffline = () => setIsOnline(false);
+    const handleOfflineReady = () => {
+      setOfflineReady(true);
+      localStorage.setItem(LOCAL_OFFLINE_READY_KEY, '1');
+      setOfflineReadyToast(true);
+      window.setTimeout(() => setOfflineReadyToast(false), 4500);
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('joshfx-offline-ready', handleOfflineReady);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('joshfx-offline-ready', handleOfflineReady);
     };
   }, []);
 
@@ -185,7 +241,11 @@ export default function App() {
       setUser(nextUser);
       setAuthReady(true);
 
-      if (nextUser && nextUser.emailVerified) {
+      if (
+        nextUser &&
+        nextUser.emailVerified &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
         const userRef = doc(db, 'users', nextUser.uid);
         try {
           const snap = await getDoc(userRef);
@@ -215,7 +275,9 @@ export default function App() {
             );
           }
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${nextUser.uid}`);
+          if (!isOfflineFirestoreError(err)) {
+            handleFirestoreError(err, OperationType.WRITE, `users/${nextUser.uid}`);
+          }
         }
       }
     });
@@ -269,11 +331,13 @@ export default function App() {
             grade: data.grade,
             notes: data.notes,
             mt5Screenshot: data.mt5Screenshot,
+            tvScreenshot: data.tvScreenshot,
+            externalTicketId: data.externalTicketId,
             tradeDate: data.tradeDate,
             createdAtMs,
           };
         });
-        loaded.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        loaded.sort((a, b) => b.tradeDate.localeCompare(a.tradeDate) || b.createdAtMs - a.createdAtMs);
         setTrades(loaded);
       },
       (error) => {
@@ -474,8 +538,8 @@ export default function App() {
     setRiskSettings(merged);
     if (!user) return;
     const riskPath = `users/${user.uid}/settings/risk`;
-    try {
-      await setDoc(doc(db, riskPath), {
+    await runFirestoreMutation(
+      setDoc(doc(db, riskPath), {
         userId: user.uid,
         accountBalance: Number(merged.accountBalance),
         defaultRiskPercent: Number(merged.defaultRiskPercent),
@@ -483,10 +547,10 @@ export default function App() {
         maxTradesPerDay: Math.max(1, Math.round(merged.maxTradesPerDay)),
         activeAccountType: merged.activeAccountType,
         updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, riskPath);
-    }
+      }),
+      OperationType.WRITE,
+      riskPath
+    );
   };
 
   const handleChangeAccountMode = async (mode: AccountType) => {
@@ -495,8 +559,8 @@ export default function App() {
     setRiskSettings(updated);
     if (!user) return;
     const riskPath = `users/${user.uid}/settings/risk`;
-    try {
-      await setDoc(doc(db, riskPath), {
+    await runFirestoreMutation(
+      setDoc(doc(db, riskPath), {
         userId: user.uid,
         accountBalance: Number(updated.accountBalance),
         defaultRiskPercent: Number(updated.defaultRiskPercent),
@@ -504,28 +568,28 @@ export default function App() {
         maxTradesPerDay: Math.max(1, Math.round(updated.maxTradesPerDay)),
         activeAccountType: mode,
         updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, riskPath);
-    }
+      }),
+      OperationType.WRITE,
+      riskPath
+    );
   };
 
   const handleSaveDailyBias = async (note: DailyBiasNote) => {
     setDailyBias(note);
     if (!user) return;
     const biasPath = `users/${user.uid}/dailyBias/${note.dateKey}`;
-    try {
-      await setDoc(doc(db, biasPath), {
+    await runFirestoreMutation(
+      setDoc(doc(db, biasPath), {
         userId: user.uid,
         dateKey: note.dateKey,
         bias: note.bias,
         htfNotes: note.htfNotes.slice(0, 1500),
         newsEvents: note.newsEvents.slice(0, 1000),
         updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, biasPath);
-    }
+      }),
+      OperationType.WRITE,
+      biasPath
+    );
   };
 
   const handleSaveTrade = async (
@@ -584,12 +648,114 @@ export default function App() {
     if (draft.mt5Screenshot && draft.mt5Screenshot.length <= 300000) {
       payload.mt5Screenshot = draft.mt5Screenshot;
     }
-
-    try {
-      await setDoc(doc(db, docPath), payload);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, docPath);
+    if (draft.tvScreenshot && draft.tvScreenshot.length <= 300000) {
+      payload.tvScreenshot = draft.tvScreenshot;
     }
+    if (draft.externalTicketId) {
+      payload.externalTicketId = draft.externalTicketId.slice(0, 80);
+    }
+
+    await runFirestoreMutation(
+      setDoc(doc(db, docPath), payload),
+      OperationType.CREATE,
+      docPath
+    );
+  };
+
+  const handleImportTrades = async (
+    drafts: ImportedTradeDraft[]
+  ): Promise<{ imported: number; skippedDuplicates: number }> => {
+    if (drafts.length === 0) return { imported: 0, skippedDuplicates: 0 };
+
+    const existingTickets = new Set<string>();
+    const existingSignatures = new Set<string>();
+    for (const t of trades) {
+      if ((t.accountType ?? 'LIVE') !== accountMode) continue;
+      if (t.externalTicketId) existingTickets.add(t.externalTicketId);
+      existingSignatures.add(buildTradeFingerprint(t));
+    }
+
+    const uniqueDrafts: ImportedTradeDraft[] = [];
+    let extraSkipped = 0;
+
+    for (const d of drafts) {
+      const sig = buildTradeFingerprint(d);
+      if (
+        (d.externalTicketId && existingTickets.has(d.externalTicketId)) ||
+        existingSignatures.has(sig)
+      ) {
+        extraSkipped += 1;
+        continue;
+      }
+      if (d.externalTicketId) existingTickets.add(d.externalTicketId);
+      existingSignatures.add(sig);
+      uniqueDrafts.push(d);
+    }
+
+    if (uniqueDrafts.length === 0) {
+      return { imported: 0, skippedDuplicates: extraSkipped };
+    }
+
+    if (!user) {
+      const baseMs = Date.now();
+      const newEntries: TradeEntry[] = uniqueDrafts.map((draft, idx) => ({
+        ...draft,
+        id: `tr_${baseMs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: 'local_guest',
+        createdAtMs: baseMs + idx,
+      }));
+      setTrades((prev) =>
+        [...newEntries, ...prev].sort(
+          (a, b) => b.tradeDate.localeCompare(a.tradeDate) || b.createdAtMs - a.createdAtMs
+        )
+      );
+      return { imported: newEntries.length, skippedDuplicates: extraSkipped };
+    }
+
+    const tradesPath = `users/${user.uid}/trades`;
+    const CHUNK_SIZE = 400;
+    const baseMs = Date.now();
+
+    for (let start = 0; start < uniqueDrafts.length; start += CHUNK_SIZE) {
+      const chunk = uniqueDrafts.slice(start, start + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((draft, offset) => {
+        const tradeId = `tr_${baseMs}_${start + offset}_${Math.random().toString(36).slice(2, 6)}`;
+        const payload: Record<string, unknown> = {
+          id: tradeId,
+          userId: user.uid,
+          accountType: draft.accountType ?? accountMode,
+          pair: draft.pair.slice(0, 20),
+          direction: draft.direction,
+          session: draft.session,
+          entryPrice: Number(draft.entryPrice),
+          stopLoss: Number(draft.stopLoss),
+          takeProfit: Number(draft.takeProfit),
+          lotSize: Number(draft.lotSize),
+          riskPercent: Number(draft.riskPercent),
+          pnlUsd: Number(draft.pnlUsd),
+          rMultiple: Number(draft.rMultiple),
+          outcome: draft.outcome,
+          partialCloseEnabled: false,
+          setupTag: draft.setupTag.slice(0, 60),
+          confluences: draft.confluences.slice(0, 5),
+          grade: draft.grade,
+          tradeDate: draft.tradeDate,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (draft.notes) {
+          payload.notes = draft.notes.slice(0, 2000);
+        }
+        if (draft.externalTicketId) {
+          payload.externalTicketId = draft.externalTicketId.slice(0, 80);
+        }
+        batch.set(doc(db, `${tradesPath}/${tradeId}`), payload);
+      });
+      await runFirestoreMutation(batch.commit(), OperationType.CREATE, tradesPath);
+    }
+
+    return { imported: uniqueDrafts.length, skippedDuplicates: extraSkipped };
   };
 
   const handleDeleteTrade = async (tradeId: string) => {
@@ -598,25 +764,27 @@ export default function App() {
       return;
     }
     const docPath = `users/${user.uid}/trades/${tradeId}`;
-    try {
-      await deleteDoc(doc(db, docPath));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, docPath);
-    }
+    await runFirestoreMutation(
+      deleteDoc(doc(db, docPath)),
+      OperationType.DELETE,
+      docPath
+    );
   };
 
   const handleAttachScreenshot = async (
     tradeId: string,
-    dataUrl: string
+    dataUrl: string,
+    slot: 'mt5' | 'tv' = 'mt5'
   ) => {
     if (dataUrl.length > 300000) return;
+    const fieldName = slot === 'tv' ? 'tvScreenshot' : 'mt5Screenshot';
     if (!user) {
       setTrades((prev) =>
         prev.map((t) =>
           t.id === tradeId
             ? {
                 ...t,
-                mt5Screenshot: dataUrl,
+                [fieldName]: dataUrl,
               }
             : t
         )
@@ -624,14 +792,14 @@ export default function App() {
       return;
     }
     const docPath = `users/${user.uid}/trades/${tradeId}`;
-    try {
-      await updateDoc(doc(db, docPath), {
-        mt5Screenshot: dataUrl,
+    await runFirestoreMutation(
+      updateDoc(doc(db, docPath), {
+        [fieldName]: dataUrl,
         updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, docPath);
-    }
+      }),
+      OperationType.UPDATE,
+      docPath
+    );
   };
 
   const accountTrades = useMemo(
@@ -650,15 +818,11 @@ export default function App() {
       return;
     }
     const tradesPath = `users/${user.uid}/trades`;
-    try {
-      const batch = writeBatch(db);
-      for (const t of accountTrades) {
-        batch.delete(doc(db, `${tradesPath}/${t.id}`));
-      }
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, tradesPath);
+    const batch = writeBatch(db);
+    for (const t of accountTrades) {
+      batch.delete(doc(db, `${tradesPath}/${t.id}`));
     }
+    await runFirestoreMutation(batch.commit(), OperationType.DELETE, tradesPath);
   };
 
   const handleSavePlaybook = async (
@@ -690,11 +854,11 @@ export default function App() {
       updatedAt: serverTimestamp(),
     };
 
-    try {
-      await setDoc(doc(db, docPath), payload);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, docPath);
-    }
+    await runFirestoreMutation(
+      setDoc(doc(db, docPath), payload),
+      OperationType.CREATE,
+      docPath
+    );
   };
 
   const handleDeletePlaybook = async (playbookId: string) => {
@@ -703,11 +867,11 @@ export default function App() {
       return;
     }
     const docPath = `users/${user.uid}/playbooks/${playbookId}`;
-    try {
-      await deleteDoc(doc(db, docPath));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, docPath);
-    }
+    await runFirestoreMutation(
+      deleteDoc(doc(db, docPath)),
+      OperationType.DELETE,
+      docPath
+    );
   };
 
   const handleSeedStarterPlaybooks = async () => {
@@ -723,27 +887,23 @@ export default function App() {
     }
 
     const path = `users/${user.uid}/playbooks`;
-    try {
-      const batch = writeBatch(db);
-      STARTER_PLAYBOOKS.forEach((pb, idx) => {
-        const id = `pb_${Date.now()}_${idx}`;
-        batch.set(doc(db, `${path}/${id}`), {
-          id,
-          userId: user.uid,
-          name: pb.name,
-          setupTag: pb.setupTag,
-          sessionRule: pb.sessionRule,
-          minRR: pb.minRR,
-          entryCriteria: pb.entryCriteria,
-          ...(pb.riskRule ? { riskRule: pb.riskRule } : {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+    const batch = writeBatch(db);
+    STARTER_PLAYBOOKS.forEach((pb, idx) => {
+      const id = `pb_${Date.now()}_${idx}`;
+      batch.set(doc(db, `${path}/${id}`), {
+        id,
+        userId: user.uid,
+        name: pb.name,
+        setupTag: pb.setupTag,
+        sessionRule: pb.sessionRule,
+        minRR: pb.minRR,
+        entryCriteria: pb.entryCriteria,
+        ...(pb.riskRule ? { riskRule: pb.riskRule } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, path);
-    }
+    });
+    await runFirestoreMutation(batch.commit(), OperationType.CREATE, path);
   };
 
   const handleUsePlaybookModel = (model: PlaybookModel) => {
@@ -760,11 +920,6 @@ export default function App() {
       session: inferredSession,
       notes: `${model.name} (Min ${model.minRR})`,
     });
-    setActiveTab('log');
-  };
-
-  const handleCopySetupToLog = (setup: PrefillTradeSetup) => {
-    setPrefillSetup(setup);
     setActiveTab('log');
   };
 
@@ -789,8 +944,21 @@ export default function App() {
         />
 
         {!isOnline && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-1.5 text-center text-xs text-amber-300">
-            Offline Mode — Viewing cached journal data
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-1.5 text-center text-xs text-amber-200">
+            Offline Mode — Journal, Log Trade, Calculator &amp; Calendar active; changes sync when back online
+          </div>
+        )}
+
+        {offlineReadyToast && (
+          <div className="bg-emerald-500/15 border-b border-emerald-500/30 px-4 py-1.5 flex items-center justify-center gap-3 text-xs text-emerald-200">
+            <span>App cached and ready for offline use.</span>
+            <button
+              type="button"
+              onClick={() => setOfflineReadyToast(false)}
+              className="text-emerald-300 hover:text-white font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -830,23 +998,13 @@ export default function App() {
               onChangeAccountMode={handleChangeAccountMode}
               eatStatus={eatStatus}
               riskSettings={riskSettings}
+              trades={accountTrades}
               todayTrades={todayTrades}
               prefill={prefillSetup}
               initialDate={logInitialDate}
               onClearPrefill={() => setPrefillSetup(null)}
               onSaveTrade={handleSaveTrade}
-              onOpenLightbox={(images, initialIndex = 0) =>
-                setLightboxData({ images, initialIndex })
-              }
-            />
-          )}
-
-          {activeTab === 'jk' && (
-            <JKAssistantView
-              messages={jkMessages}
-              onSetMessages={setJkMessages}
-              riskSettings={riskSettings}
-              onCopySetupToLog={handleCopySetupToLog}
+              onImportTrades={handleImportTrades}
               onOpenLightbox={(images, initialIndex = 0) =>
                 setLightboxData({ images, initialIndex })
               }
@@ -895,6 +1053,8 @@ export default function App() {
           onUsePlaybookModel={handleUsePlaybookModel}
           onExportCsv={() => exportTradesToCsv(accountTrades)}
           onClearTrades={handleClearTrades}
+          isOnline={isOnline}
+          offlineReady={offlineReady}
         />
 
         {lightboxData && (

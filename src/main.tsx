@@ -4,7 +4,12 @@ import App from './App.tsx';
 import './index.css';
 
 if (import.meta.env.PROD) {
-  registerSW({ immediate: true });
+  registerSW({
+    immediate: true,
+    onOfflineReady() {
+      window.dispatchEvent(new CustomEvent('joshfx-offline-ready'));
+    },
+  });
 } else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   navigator.serviceWorker
     .getRegistrations()

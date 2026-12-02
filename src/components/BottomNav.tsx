@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, CalendarDays, PlusCircle, Sparkles } from 'lucide-react';
+import { BookOpen, CalendarDays, PlusCircle } from 'lucide-react';
 import type { AppTab } from '../types';
 
 interface BottomNavProps {
@@ -20,11 +20,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onSelectTab }) 
       icon: <PlusCircle className="w-5 h-5" />,
     },
     {
-      id: 'jk',
-      label: 'JK Assistant',
-      icon: <Sparkles className="w-5 h-5" />,
-    },
-    {
       id: 'calendar',
       label: 'Calendar',
       icon: <CalendarDays className="w-5 h-5" />,
@@ -36,7 +31,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onSelectTab }) 
       aria-label="Primary navigation"
       className="fixed bottom-0 left-0 right-0 z-30 bg-[#090D16]/95 backdrop-blur-md border-t border-[#1E293B] pb-safe"
     >
-      <div className="max-w-2xl mx-auto grid grid-cols-4 h-16 items-center px-1.5">
+      <div className="max-w-lg mx-auto grid grid-cols-3 h-16 items-center px-2">
         {tabs.map((tab) => {
           const isActive = activeTab === tab.id;
           return (

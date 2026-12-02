@@ -22,7 +22,8 @@ interface CalendarViewProps {
   onDeleteTrade: (tradeId: string) => Promise<void> | void;
   onAttachScreenshot: (
     tradeId: string,
-    dataUrl: string
+    dataUrl: string,
+    slot?: 'mt5' | 'tv'
   ) => Promise<void> | void;
   onOpenLightbox: (images: LightboxImage[], initialIndex?: number) => void;
   onGoToLogTrade: (dateKey?: string) => void;
@@ -167,6 +168,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const gradeBadge = (g: SetupGrade) =>
     g === 'A+'
       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+      : g === 'A'
+      ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
       : g === 'B'
       ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
       : 'bg-rose-500/15 text-rose-300 border-rose-500/35';
@@ -384,7 +387,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               if (trade.mt5Screenshot) {
                 images.push({
                   src: trade.mt5Screenshot,
-                  label: `${trade.pair} ${trade.direction} — MT5 Execution`,
+                  label: `${trade.pair} ${trade.direction} — Entry Chart`,
+                });
+              }
+              if (trade.tvScreenshot) {
+                images.push({
+                  src: trade.tvScreenshot,
+                  label: `${trade.pair} ${trade.direction} — Exit Chart`,
                 });
               }
 
@@ -518,18 +527,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         >
                           <img
                             src={trade.mt5Screenshot}
-                            alt="MT5 Execution"
+                            alt="Entry Chart"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                           <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
-                            MT5
+                            Entry
                           </span>
                         </button>
                       ) : (
                         <label className="h-10 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-emerald-500/50 text-[11px] text-slate-400 hover:text-emerald-300 flex items-center gap-1.5 cursor-pointer transition-colors">
                           <ImagePlus className="w-3.5 h-3.5" />
-                          <span>+ MT5</span>
+                          <span>+ Entry</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -539,7 +548,44 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               e.target.value = '';
                               if (!file) return;
                               const url = await compressImageToDataUrl(file);
-                              await onAttachScreenshot(trade.id, url);
+                              await onAttachScreenshot(trade.id, url, 'mt5');
+                            }}
+                          />
+                        </label>
+                      )}
+
+                      {trade.tvScreenshot ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenLightbox(images, trade.mt5Screenshot ? 1 : 0)
+                          }
+                          className="relative h-12 w-18 rounded-xl overflow-hidden border border-[#1E293B] hover:border-sky-500/60 transition-colors cursor-pointer"
+                        >
+                          <img
+                            src={trade.tvScreenshot}
+                            alt="Exit Chart"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
+                            Exit
+                          </span>
+                        </button>
+                      ) : (
+                        <label className="h-10 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-sky-500/50 text-[11px] text-slate-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer transition-colors">
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>+ Exit</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              const url = await compressImageToDataUrl(file);
+                              await onAttachScreenshot(trade.id, url, 'tv');
                             }}
                           />
                         </label>

@@ -9,7 +9,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  Loader2,
   LogIn,
   LogOut,
   Plus,
@@ -23,7 +22,6 @@ import {
 import type { User } from 'firebase/auth';
 import type {
   AccountType,
-  CoachReview,
   KillzoneSession,
   Pair,
   PlaybookModel,
@@ -72,6 +70,8 @@ interface SideDrawerProps {
   onUsePlaybookModel: (model: PlaybookModel) => void;
   onExportCsv: () => void;
   onClearTrades: () => Promise<void> | void;
+  isOnline: boolean;
+  offlineReady?: boolean;
 }
 
 const PLAYBOOK_SESSION_OPTIONS: Array<KillzoneSession | 'London & NY Killzones'> = [
@@ -104,6 +104,8 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   onUsePlaybookModel,
   onExportCsv,
   onClearTrades,
+  isOnline,
+  offlineReady = false,
 }) => {
   const [section, setSection] = useState<DrawerSection>(initialSection);
 
@@ -131,11 +133,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   const [pbCriteria, setPbCriteria] = useState('');
   const [pbRiskRule, setPbRiskRule] = useState('');
   const [savingPlaybook, setSavingPlaybook] = useState(false);
-
-  // Mistake & Leak Auditor state
-  const [coachLoading, setCoachLoading] = useState(false);
-  const [coachError, setCoachError] = useState<string | null>(null);
-  const [coachReview, setCoachReview] = useState<CoachReview | null>(null);
 
   const [clearing, setClearing] = useState(false);
   const [exportedToast, setExportedToast] = useState(false);
@@ -248,33 +245,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
     }
   };
 
-  const handleRunCoach = async () => {
-    setCoachLoading(true);
-    setCoachError(null);
-    try {
-      const res = await fetch('/api/coach/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trades, riskSettings }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to generate AI Habit Coach review.');
-      }
-      setCoachReview(data.review);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '';
-      const upper = msg.toUpperCase();
-      setCoachError(
-        upper.includes('LOAD FAILED') || upper.includes('FAILED TO FETCH')
-          ? 'Connection interrupted while running the AI Habit Coach. Please try again.'
-          : msg || 'Unable to reach AI Habit Coach.'
-      );
-    } finally {
-      setCoachLoading(false);
-    }
-  };
-
   const handlePairPreset = (pair: Pair) => {
     setCalcPair(pair);
     if (pair === 'XAUUSD') {
@@ -320,7 +290,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
       : section === 'risk'
       ? 'Risk & Balance Rules'
       : section === 'install'
-      ? 'Install on iPhone'
+      ? 'Install & Offline Mode'
       : section === 'clear'
       ? 'Clear Account Data'
       : 'Terminal Menu';
@@ -607,7 +577,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                               mistakeSummary.totalMistakeCostUsd,
                               false
                             )}`
-                          : 'AI Habit Coach & mistake cost'}
+                          : 'Mistake cost & clean execution WR'}
                       </p>
                     </div>
                   </div>
@@ -918,7 +888,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
             </div>
           )}
 
-          {/* SUB-VIEW: MISTAKE & LEAK AUDITOR (Cost of Mistakes + AI Habit Coach) */}
+          {/* SUB-VIEW: MISTAKE & LEAK AUDITOR (Cost of Mistakes) */}
           {section === 'auditor' && (
             <div className="space-y-4">
               {/* Cost of Mistakes Breakdown */}
@@ -983,83 +953,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                         </span>
                       </div>
                     ))}
-                  </div>
-                )}
-              </div>
-
-              {/* AI Habit Coach */}
-              <div className="space-y-3">
-                <div>
-                  <h3 className="font-display font-bold text-sm text-slate-100">
-                    AI Habit Coach
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Audits your {activeAccountLabel} grades, killzone timing, and tagged mistakes.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleRunCoach}
-                  disabled={coachLoading || trades.length === 0}
-                  className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  {coachLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Auditing {trades.length} Trades...
-                    </>
-                  ) : (
-                    <>
-                      <BrainCircuit className="w-4 h-4" />
-                      Run Habit Audit ({trades.length} trades)
-                    </>
-                  )}
-                </button>
-
-                {coachError && (
-                  <div className="rounded-xl bg-rose-500/12 border border-rose-500/30 p-3 text-xs text-rose-300">
-                    {coachError}
-                  </div>
-                )}
-
-                {coachReview && (
-                  <div className="space-y-3 rounded-2xl bg-[#111827] border border-[#1E293B] p-4">
-                    <div className="space-y-1">
-                      <span className="text-xs font-semibold text-emerald-400">
-                        {coachReview.disciplineLabel}
-                      </span>
-                      <p className="text-sm font-medium text-slate-100 leading-relaxed">
-                        {coachReview.headline}
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5 pt-2 border-t border-[#1E293B]">
-                      <p className="text-xs font-semibold text-emerald-400">Strengths</p>
-                      <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
-                        {coachReview.strengths.map((s, i) => (
-                          <li key={i}>{s}</li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    <div className="space-y-1.5 pt-2 border-t border-[#1E293B]">
-                      <p className="text-xs font-semibold text-rose-400">Behavioral Leaks</p>
-                      <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
-                        {coachReview.leaks.map((l, i) => (
-                          <li key={i}>{l}</li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    <div className="space-y-1.5 pt-2 border-t border-[#1E293B]">
-                      <p className="text-xs font-semibold text-sky-400">Next Session Rules</p>
-                      <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
-                        {coachReview.actionPlan.map((a, i) => (
-                          <li key={i}>{a}</li>
-                        ))}
-                      </ul>
-                    </div>
                   </div>
                 )}
               </div>
@@ -1152,12 +1045,32 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
             </form>
           )}
 
-          {/* SUB-VIEW: INSTALL ON IPHONE GUIDE */}
+          {/* SUB-VIEW: INSTALL & OFFLINE APP GUIDE */}
           {section === 'install' && (
             <div className="space-y-4">
               <p className="text-xs text-slate-400">
-                Run Josh FX Book full-screen from your Home Screen like a native terminal.
+                Run Josh FX Book full-screen from your Home Screen and keep logging trades even without internet.
               </p>
+
+              <div className="rounded-2xl bg-[#111827] border border-[#1E293B] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-200">
+                    Offline Capabilities
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                      offlineReady
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                    }`}
+                  >
+                    {offlineReady ? 'Cached Offline' : 'Local Sync Active'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Journal stats, Log Trade, Position Size Calculator, Killzone Clock, Playbook, Calendar, and CSV export work offline. Signed-in changes sync to Firebase automatically when back online.
+                </p>
+              </div>
 
               {isInstalled ? (
                 <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/30 p-3 text-xs text-emerald-300">
@@ -1306,7 +1219,9 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               }`}
             >
               <Smartphone className="w-4 h-4" />
-              <span className="text-[10px] font-medium whitespace-nowrap">iPhone App</span>
+              <span className="text-[10px] font-medium whitespace-nowrap">
+                {isInstallable ? 'Install App' : 'Offline App'}
+              </span>
             </button>
 
             <button

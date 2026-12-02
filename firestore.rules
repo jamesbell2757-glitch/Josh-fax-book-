@@ -64,17 +64,17 @@ service cloud.firestore {
           'pnlUsd', 'rMultiple', 'outcome', 'partialCloseEnabled',
           'partialTp1Percent', 'partialTp1R', 'runnerStatus',
           'setupTag', 'confluences', 'mistakes', 'grade', 'notes',
-          'mt5Screenshot', 'tvScreenshot', 'tradeDate', 'createdAt', 'updatedAt'
+          'mt5Screenshot', 'tvScreenshot', 'externalTicketId', 'tradeDate', 'createdAt', 'updatedAt'
         ])
         && data.id == tradeId && isValidId(data.id)
         && data.userId == userId && isValidId(data.userId)
         && (!('accountType' in data) || (data.accountType in ['LIVE', 'PROP_FIRM', 'BACKTEST']))
-        && data.pair in ['XAUUSD', 'BTC', 'EURUSD', 'GBPUSD']
+        && data.pair is string && data.pair.size() >= 2 && data.pair.size() <= 20
         && data.direction in ['BUY', 'SELL']
         && data.session in ['Asian', 'London Killzone', 'New York Killzone', 'Off-Session']
         && data.entryPrice is number && data.entryPrice > 0 && data.entryPrice < 10000000
-        && data.stopLoss is number && data.stopLoss > 0 && data.stopLoss < 10000000
-        && data.takeProfit is number && data.takeProfit > 0 && data.takeProfit < 10000000
+        && data.stopLoss is number && data.stopLoss >= 0 && data.stopLoss < 10000000
+        && data.takeProfit is number && data.takeProfit >= 0 && data.takeProfit < 10000000
         && data.lotSize is number && data.lotSize > 0 && data.lotSize <= 1000
         && data.riskPercent is number && data.riskPercent >= 0 && data.riskPercent <= 100
         && data.pnlUsd is number && data.pnlUsd >= -10000000 && data.pnlUsd <= 10000000
@@ -88,10 +88,11 @@ service cloud.firestore {
         && data.confluences is list && data.confluences.size() <= 5
         && (data.confluences.size() == 0 || (data.confluences[0] is string && data.confluences[0].size() <= 60))
         && (!('mistakes' in data) || (data.mistakes is list && data.mistakes.size() <= 7 && (data.mistakes.size() == 0 || (data.mistakes[0] is string && data.mistakes[0].size() <= 40))))
-        && data.grade in ['A+', 'B', 'C']
+        && data.grade in ['A+', 'A', 'B', 'C']
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
         && (!('mt5Screenshot' in data) || (data.mt5Screenshot is string && data.mt5Screenshot.size() <= 300000))
         && (!('tvScreenshot' in data) || (data.tvScreenshot is string && data.tvScreenshot.size() <= 300000))
+        && (!('externalTicketId' in data) || (data.externalTicketId is string && data.externalTicketId.size() <= 80))
         && data.tradeDate is string && data.tradeDate.size() == 10 && data.tradeDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -196,7 +197,7 @@ service cloud.firestore {
             'lotSize', 'riskPercent', 'pnlUsd', 'rMultiple', 'outcome',
             'partialCloseEnabled', 'partialTp1Percent', 'partialTp1R', 'runnerStatus',
             'setupTag', 'confluences', 'mistakes', 'grade', 'notes',
-            'mt5Screenshot', 'tvScreenshot', 'tradeDate', 'updatedAt'
+            'mt5Screenshot', 'tvScreenshot', 'externalTicketId', 'tradeDate', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
       }

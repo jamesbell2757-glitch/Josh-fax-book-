@@ -1,8 +1,6 @@
 {
   "name": "Josh FX Book",
-  "description": "Mobile-first SMC forex and crypto trading journal with confluence grading, daily drawdown guard, live Kampala EAT killzone clock, MT5 position size calculator, and JK SMC chart analyst.",
+  "description": "Standalone offline-first SMC forex and crypto trading journal with MT5 report importer, auto risk & R-multiple engine, confluence grading, daily drawdown guard, and live Kampala EAT killzone clock.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": []
 }

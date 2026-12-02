@@ -1,5 +1,4 @@
 import type {
-  ConfluenceKey,
   Direction,
   KillzoneSession,
   Pair,
@@ -20,6 +19,14 @@ export interface EatTimeStatus {
 }
 
 export type EatSessionStatus = EatTimeStatus;
+
+export function inferEatSessionFromTime(hours: number, minutes: number): KillzoneSession {
+  const totalMinutes = hours * 60 + minutes;
+  if (totalMinutes >= 180 && totalMinutes < 540) return 'Asian';
+  if (totalMinutes >= 600 && totalMinutes < 780) return 'London Killzone';
+  if (totalMinutes >= 900 && totalMinutes < 1080) return 'New York Killzone';
+  return 'Off-Session';
+}
 
 export function getEatTimeAndKillzone(now: Date = new Date()): EatTimeStatus {
   const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
@@ -95,10 +102,94 @@ export function getEatTimeAndKillzone(now: Date = new Date()): EatTimeStatus {
   };
 }
 
-export function calculateGrade(confluences: ConfluenceKey[]): SetupGrade {
-  if (confluences.length >= 4) return 'A+';
+export function calculateGrade(confluences: string[]): SetupGrade {
+  if (confluences.length >= 5) return 'A+';
+  if (confluences.length === 4) return 'A';
   if (confluences.length === 3) return 'B';
   return 'C';
+}
+
+export function getRiskPerStandardLot(
+  pair: string,
+  entry: number,
+  stopLoss: number
+): { riskPerStandardLot: number; stopDistance: number; stopLabel: string } | null {
+  if (
+    !Number.isFinite(entry) ||
+    !Number.isFinite(stopLoss) ||
+    entry <= 0 ||
+    stopLoss <= 0 ||
+    entry === stopLoss
+  ) {
+    return null;
+  }
+
+  const sym = pair.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const priceDiff = Math.abs(entry - stopLoss);
+
+  if (sym.includes('XAU') || sym === 'GOLD') {
+    const stopDistance = priceDiff;
+    return {
+      riskPerStandardLot: priceDiff * 100,
+      stopDistance,
+      stopLabel: `$${stopDistance.toFixed(2)} (${(stopDistance * 10).toFixed(0)} pips)`,
+    };
+  }
+
+  if (sym.includes('XAG') || sym === 'SILVER') {
+    return {
+      riskPerStandardLot: priceDiff * 5000,
+      stopDistance: priceDiff,
+      stopLabel: `$${priceDiff.toFixed(3)}`,
+    };
+  }
+
+  if (
+    sym.includes('BTC') ||
+    sym.includes('ETH') ||
+    sym.includes('SOL') ||
+    sym.includes('XRP')
+  ) {
+    return {
+      riskPerStandardLot: priceDiff * 1,
+      stopDistance: priceDiff,
+      stopLabel: `$${priceDiff.toFixed(1)} pts`,
+    };
+  }
+
+  if (
+    sym.includes('US30') ||
+    sym.includes('NAS100') ||
+    sym.includes('US100') ||
+    sym.includes('NDX') ||
+    sym.includes('SPX') ||
+    sym.includes('US500') ||
+    sym.includes('GER40') ||
+    sym.includes('DAX')
+  ) {
+    return {
+      riskPerStandardLot: priceDiff * 1,
+      stopDistance: priceDiff,
+      stopLabel: `${priceDiff.toFixed(1)} pts`,
+    };
+  }
+
+  if (sym.includes('JPY')) {
+    const pips = priceDiff / 0.01;
+    return {
+      riskPerStandardLot: priceDiff * (100000 / Math.max(1, entry)),
+      stopDistance: pips,
+      stopLabel: `${pips.toFixed(1)} pips`,
+    };
+  }
+
+  // Standard 5-digit FX pair (EURUSD, GBPUSD, etc.)
+  const pips = priceDiff / 0.0001;
+  return {
+    riskPerStandardLot: pips * 10,
+    stopDistance: pips,
+    stopLabel: `${pips.toFixed(1)} pips`,
+  };
 }
 
 export interface LotCalcResult {
@@ -121,48 +212,24 @@ export function calculateLotSize(params: {
   if (
     !Number.isFinite(balance) ||
     !Number.isFinite(riskPercent) ||
-    !Number.isFinite(entry) ||
-    !Number.isFinite(stopLoss) ||
     balance <= 0 ||
-    riskPercent <= 0 ||
-    entry <= 0 ||
-    stopLoss <= 0 ||
-    entry === stopLoss
+    riskPercent <= 0
   ) {
     return null;
   }
 
+  const perLot = getRiskPerStandardLot(pair, entry, stopLoss);
+  if (!perLot || perLot.riskPerStandardLot <= 0) return null;
+
   const riskUsd = (balance * riskPercent) / 100;
-  const priceDiff = Math.abs(entry - stopLoss);
-
-  let riskPerStandardLot = 0;
-  let stopDistance = 0;
-  let stopLabel = '';
-
-  if (pair === 'EURUSD' || pair === 'GBPUSD') {
-    stopDistance = priceDiff / 0.0001;
-    riskPerStandardLot = stopDistance * 10;
-    stopLabel = `${stopDistance.toFixed(1)} pips`;
-  } else if (pair === 'XAUUSD') {
-    stopDistance = priceDiff;
-    riskPerStandardLot = priceDiff * 100;
-    stopLabel = `$${stopDistance.toFixed(2)} (${(stopDistance * 10).toFixed(0)} pips)`;
-  } else {
-    stopDistance = priceDiff;
-    riskPerStandardLot = priceDiff * 1;
-    stopLabel = `$${stopDistance.toFixed(1)} pts`;
-  }
-
-  if (riskPerStandardLot <= 0) return null;
-
-  const rawLot = riskUsd / riskPerStandardLot;
+  const rawLot = riskUsd / perLot.riskPerStandardLot;
   const lotSize = Math.max(0.01, Math.round(rawLot * 100) / 100);
 
   return {
     lotSize,
     riskUsd: Math.round(riskUsd * 100) / 100,
-    stopDistance,
-    stopLabel,
+    stopDistance: perLot.stopDistance,
+    stopLabel: perLot.stopLabel,
     potential2R: Math.round(riskUsd * 2 * 100) / 100,
     potential3R: Math.round(riskUsd * 3 * 100) / 100,
   };
@@ -179,6 +246,55 @@ export function calculatePlannedRR(
   const reward = direction === 'BUY' ? takeProfit - entry : entry - takeProfit;
   if (risk <= 0) return null;
   return Math.round((reward / risk) * 100) / 100;
+}
+
+export interface AutoRiskMetrics {
+  dollarRisk: number | null;
+  riskPercent: number | null;
+  plannedRR: number | null;
+  realizedR: number | null;
+  stopLabel: string | null;
+}
+
+export function computeAutoRiskMetrics(params: {
+  pair: string;
+  direction: Direction;
+  entry: number;
+  stopLoss: number;
+  takeProfit: number;
+  lotSize: number;
+  pnlUsd?: number | null;
+  accountBalance: number;
+}): AutoRiskMetrics {
+  const { pair, direction, entry, stopLoss, takeProfit, lotSize, pnlUsd, accountBalance } =
+    params;
+
+  const plannedRR = calculatePlannedRR(direction, entry, stopLoss, takeProfit);
+  const perLot = getRiskPerStandardLot(pair, entry, stopLoss);
+
+  let dollarRisk: number | null = null;
+  let riskPercent: number | null = null;
+  let realizedR: number | null = null;
+  let stopLabel: string | null = null;
+
+  if (perLot && Number.isFinite(lotSize) && lotSize > 0) {
+    dollarRisk = Math.round(perLot.riskPerStandardLot * lotSize * 100) / 100;
+    stopLabel = perLot.stopLabel;
+    if (Number.isFinite(accountBalance) && accountBalance > 0) {
+      riskPercent = Math.round((dollarRisk / accountBalance) * 10000) / 100;
+    }
+    if (pnlUsd !== null && pnlUsd !== undefined && Number.isFinite(pnlUsd) && dollarRisk > 0) {
+      realizedR = Math.round((pnlUsd / dollarRisk) * 100) / 100;
+    }
+  }
+
+  return {
+    dollarRisk,
+    riskPercent,
+    plannedRR,
+    realizedR,
+    stopLabel,
+  };
 }
 
 export function calculatePartialBlendedR(params: {
@@ -227,7 +343,9 @@ export function computeJournalMetrics(
   trades: TradeEntry[],
   startingBalance: number
 ): JournalMetrics {
-  const chronological = [...trades].sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const chronological = [...trades].sort(
+    (a, b) => a.tradeDate.localeCompare(b.tradeDate) || a.createdAtMs - b.createdAtMs
+  );
   const totalTrades = chronological.length;
 
   let netPnl = 0;
@@ -314,6 +432,94 @@ export function computeJournalMetrics(
   };
 }
 
+export interface EdgeBucket {
+  key: string;
+  label: string;
+  trades: number;
+  wins: number;
+  winRate: number;
+  netR: number;
+  netPnl: number;
+}
+
+export interface SessionAndPairEdge {
+  sessions: EdgeBucket[];
+  pairs: EdgeBucket[];
+}
+
+export function computeSessionAndPairEdge(trades: TradeEntry[]): SessionAndPairEdge {
+  if (trades.length === 0) {
+    return { sessions: [], pairs: [] };
+  }
+
+  const coreSessions: Array<{ key: KillzoneSession; label: string }> = [
+    { key: 'London Killzone', label: 'London' },
+    { key: 'New York Killzone', label: 'NY' },
+    { key: 'Asian', label: 'Asian' },
+  ];
+
+  const sessionMap = new Map<string, { trades: number; wins: number; netR: number; netPnl: number }>();
+  const pairMap = new Map<string, { trades: number; wins: number; netR: number; netPnl: number }>();
+
+  for (const t of trades) {
+    const isWin = t.outcome === 'WIN' || t.outcome === 'PARTIAL_WIN';
+
+    const sEntry = sessionMap.get(t.session) ?? { trades: 0, wins: 0, netR: 0, netPnl: 0 };
+    sEntry.trades += 1;
+    if (isWin) sEntry.wins += 1;
+    sEntry.netR += t.rMultiple;
+    sEntry.netPnl += t.pnlUsd;
+    sessionMap.set(t.session, sEntry);
+
+    const pEntry = pairMap.get(t.pair) ?? { trades: 0, wins: 0, netR: 0, netPnl: 0 };
+    pEntry.trades += 1;
+    if (isWin) pEntry.wins += 1;
+    pEntry.netR += t.rMultiple;
+    pEntry.netPnl += t.pnlUsd;
+    pairMap.set(t.pair, pEntry);
+  }
+
+  const sessions: EdgeBucket[] = coreSessions.map(({ key, label }) => {
+    const stat = sessionMap.get(key) ?? { trades: 0, wins: 0, netR: 0, netPnl: 0 };
+    return {
+      key,
+      label,
+      trades: stat.trades,
+      wins: stat.wins,
+      winRate: stat.trades > 0 ? Math.round((stat.wins / stat.trades) * 1000) / 10 : 0,
+      netR: Math.round(stat.netR * 100) / 100,
+      netPnl: Math.round(stat.netPnl * 100) / 100,
+    };
+  });
+
+  const offStat = sessionMap.get('Off-Session');
+  if (offStat && offStat.trades > 0) {
+    sessions.push({
+      key: 'Off-Session',
+      label: 'Off-Session',
+      trades: offStat.trades,
+      wins: offStat.wins,
+      winRate: Math.round((offStat.wins / offStat.trades) * 1000) / 10,
+      netR: Math.round(offStat.netR * 100) / 100,
+      netPnl: Math.round(offStat.netPnl * 100) / 100,
+    });
+  }
+
+  const pairs: EdgeBucket[] = Array.from(pairMap.entries())
+    .map(([pair, stat]) => ({
+      key: pair,
+      label: pair,
+      trades: stat.trades,
+      wins: stat.wins,
+      winRate: stat.trades > 0 ? Math.round((stat.wins / stat.trades) * 1000) / 10 : 0,
+      netR: Math.round(stat.netR * 100) / 100,
+      netPnl: Math.round(stat.netPnl * 100) / 100,
+    }))
+    .sort((a, b) => b.netR - a.netR || b.trades - a.trades);
+
+  return { sessions, pairs };
+}
+
 export async function compressImageToDataUrl(
   file: File,
   maxWidth = 1200,
@@ -375,9 +581,12 @@ export function formatPrice(
   price: number | null | undefined
 ): string {
   if (price === null || price === undefined || !Number.isFinite(price)) return '—';
-  if (pair === 'EURUSD' || pair === 'GBPUSD') return price.toFixed(5);
-  if (pair === 'XAUUSD') return price.toFixed(2);
-  if (pair === 'BTC') return price.toFixed(1);
+  if (price === 0) return '0';
+  const sym = pair.toUpperCase();
+  if (sym === 'EURUSD' || sym === 'GBPUSD') return price.toFixed(5);
+  if (sym === 'XAUUSD') return price.toFixed(2);
+  if (sym === 'BTC') return price.toFixed(1);
+  if (sym.includes('JPY')) return price.toFixed(3);
   return price < 10 ? price.toFixed(5) : price.toFixed(2);
 }
 

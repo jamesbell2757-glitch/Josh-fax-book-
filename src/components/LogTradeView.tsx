@@ -2,13 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertOctagon,
   Calculator,
-  Camera,
   Check,
   ChevronDown,
   ChevronUp,
+  FileSpreadsheet,
   ImagePlus,
   Loader2,
-  Sparkles,
   X,
 } from 'lucide-react';
 import type {
@@ -16,7 +15,6 @@ import type {
   ConfluenceKey,
   Direction,
   KillzoneSession,
-  MT5ScanResult,
   Outcome,
   Pair,
   PrefillTradeSetup,
@@ -29,11 +27,12 @@ import {
   calculateGrade,
   calculateLotSize,
   calculatePartialBlendedR,
-  calculatePlannedRR,
   compressImageToDataUrl,
+  computeAutoRiskMetrics,
   formatCurrency,
   type EatSessionStatus,
 } from '../utils/trading';
+import { parseMt5ReportFile, type ImportedTradeDraft } from '../utils/mt5Parser';
 import type { LightboxImage } from './ImageLightbox';
 
 const SESSIONS: KillzoneSession[] = [
@@ -48,6 +47,7 @@ interface LogTradeViewProps {
   onChangeAccountMode: (mode: AccountType) => void;
   eatStatus: EatSessionStatus;
   riskSettings: RiskSettings;
+  trades: TradeEntry[];
   todayTrades: TradeEntry[];
   prefill: PrefillTradeSetup | null;
   initialDate?: string | null;
@@ -55,18 +55,10 @@ interface LogTradeViewProps {
   onSaveTrade: (
     draft: Omit<TradeEntry, 'id' | 'userId' | 'createdAtMs'>
   ) => Promise<void>;
+  onImportTrades: (
+    drafts: ImportedTradeDraft[]
+  ) => Promise<{ imported: number; skippedDuplicates: number }>;
   onOpenLightbox: (images: LightboxImage[], initialIndex?: number) => void;
-}
-
-function inferSessionFromTime(hhmm: string | null | undefined, fallback: KillzoneSession): KillzoneSession {
-  if (!hhmm) return fallback;
-  const m = hhmm.match(/^(\d{1,2}):(\d{2})/);
-  if (!m) return fallback;
-  const totalMin = Number(m[1]) * 60 + Number(m[2]);
-  if (totalMin >= 180 && totalMin < 540) return 'Asian';
-  if (totalMin >= 600 && totalMin < 780) return 'London Killzone';
-  if (totalMin >= 900 && totalMin < 1080) return 'New York Killzone';
-  return 'Off-Session';
 }
 
 export const LogTradeView: React.FC<LogTradeViewProps> = ({
@@ -74,13 +66,22 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
   onChangeAccountMode,
   eatStatus,
   riskSettings,
+  trades,
   todayTrades,
   prefill,
   initialDate,
   onClearPrefill,
   onSaveTrade,
+  onImportTrades,
   onOpenLightbox,
 }) => {
+  // MT5 Report Bulk Importer state
+  const [importing, setImporting] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
   // Collapsible Position Size Calculator inside Log Trade tab
   const [calcOpen, setCalcOpen] = useState(false);
   const [calcPair, setCalcPair] = useState<Pair>('XAUUSD');
@@ -115,17 +116,14 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
 
   const [rMultiple, setRMultiple] = useState('2.0');
   const [pnlUsd, setPnlUsd] = useState('');
-  const [confluences, setConfluences] = useState<ConfluenceKey[]>([
-    'HTF Bias Aligned',
-    'Killzone Timing',
-  ]);
+  const [confluences, setConfluences] = useState<ConfluenceKey[]>(
+    eatStatus.isKillzone ? ['HTF Bias', 'Killzone'] : ['HTF Bias']
+  );
   const [mistakes, setMistakes] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
-  const [mt5Screenshot, setMt5Screenshot] = useState<string | undefined>(undefined);
+  const [entryScreenshot, setEntryScreenshot] = useState<string | undefined>(undefined);
+  const [exitScreenshot, setExitScreenshot] = useState<string | undefined>(undefined);
   const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
-
-  const [scanningMt5, setScanningMt5] = useState(false);
-  const [scanBanner, setScanBanner] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -157,33 +155,11 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     if (prefill.setupTag) setSetupTag(prefill.setupTag);
     if (prefill.notes) setNotes(prefill.notes);
 
-    const eNum = Number(prefill.entryPrice);
-    const slNum = Number(prefill.stopLoss);
-    const tpNum = Number(prefill.takeProfit);
-    if (eNum > 0 && slNum > 0 && tpNum > 0) {
-      const planned = calculatePlannedRR(
-        prefill.direction ?? direction,
-        eNum,
-        slNum,
-        tpNum
-      );
-      if (planned !== null) {
-        setRMultiple(String(planned));
-        if (planned >= 2) {
-          setConfluences((prev) =>
-            prev.includes('R:R >= 1:2') ? prev : [...prev, 'R:R >= 1:2']
-          );
-        }
-      }
-      setPrefillNotice('Pre-filled Entry, SL, and TP from JK Chart Analysis.');
-    } else {
-      setPrefillNotice(
-        `Loaded "${prefill.setupTag || 'SMC Playbook'}" rules into Log Trade.`
-      );
-    }
-
+    setPrefillNotice(
+      `Loaded "${prefill.setupTag || 'SMC Playbook'}" setup into Log Trade.`
+    );
     onClearPrefill();
-  }, [prefill, onClearPrefill, direction]);
+  }, [prefill, onClearPrefill]);
 
   // Daily Drawdown & Loss Guard
   const guard = useMemo(() => {
@@ -218,16 +194,40 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     [calcPair, calcBalance, calcRiskPct, calcEntry, calcSl]
   );
 
-  const plannedRR = useMemo(
+  // Live Auto Risk & R-Multiple Engine
+  const autoRisk = useMemo(
     () =>
-      calculatePlannedRR(
+      computeAutoRiskMetrics({
+        pair,
         direction,
-        Number(entryPrice),
-        Number(stopLoss),
-        Number(takeProfit)
-      ),
-    [direction, entryPrice, stopLoss, takeProfit]
+        entry: Number(entryPrice),
+        stopLoss: Number(stopLoss),
+        takeProfit: Number(takeProfit),
+        lotSize: Number(lotSize),
+        pnlUsd: pnlUsd.trim() === '' ? null : Number(pnlUsd),
+        accountBalance: riskSettings.accountBalance,
+      }),
+    [
+      pair,
+      direction,
+      entryPrice,
+      stopLoss,
+      takeProfit,
+      lotSize,
+      pnlUsd,
+      riskSettings.accountBalance,
+    ]
   );
+
+  // Keep Risk (%) and Realized R synced automatically when price/lot/PnL change
+  useEffect(() => {
+    if (autoRisk.riskPercent !== null && autoRisk.riskPercent > 0) {
+      setRiskPercent(String(autoRisk.riskPercent));
+    }
+    if (autoRisk.realizedR !== null && pnlUsd.trim() !== '' && !partialCloseEnabled) {
+      setRMultiple(String(autoRisk.realizedR));
+    }
+  }, [autoRisk.riskPercent, autoRisk.realizedR, pnlUsd, partialCloseEnabled]);
 
   const grade = useMemo(() => calculateGrade(confluences), [confluences]);
 
@@ -243,10 +243,15 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     );
   };
 
+  const getEffectiveDollarRisk = (): number => {
+    if (autoRisk.dollarRisk && autoRisk.dollarRisk > 0) return autoRisk.dollarRisk;
+    const pct = Number(riskPercent) || riskSettings.defaultRiskPercent;
+    return Math.max(1, (riskSettings.accountBalance * pct) / 100);
+  };
+
   const handleOutcomeSelect = (next: Outcome) => {
     setOutcome(next);
-    const riskDollar =
-      (riskSettings.accountBalance * (Number(riskPercent) || riskSettings.defaultRiskPercent)) / 100;
+    const riskDollar = getEffectiveDollarRisk();
 
     if (next === 'PARTIAL_WIN') {
       setPartialCloseEnabled(true);
@@ -254,13 +259,13 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
         tp1Percent: Number(partialTp1Percent) || 50,
         tp1R: Number(partialTp1R) || 1.5,
         runnerStatus,
-        fullTpR: plannedRR ?? 2.5,
+        fullTpR: autoRisk.plannedRR ?? 2.5,
       });
       setRMultiple(String(computedR));
       setPnlUsd((computedR * riskDollar).toFixed(2));
     } else if (next === 'WIN') {
       setPartialCloseEnabled(false);
-      const rVal = plannedRR && plannedRR > 0 ? plannedRR : 2;
+      const rVal = autoRisk.plannedRR && autoRisk.plannedRR > 0 ? autoRisk.plannedRR : 2;
       setRMultiple(String(rVal));
       setPnlUsd((rVal * riskDollar).toFixed(2));
     } else if (next === 'LOSS') {
@@ -274,7 +279,23 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     }
   };
 
-  // Recompute Partial R & PnL when partial sliders/inputs change
+  const handlePnlChange = (raw: string) => {
+    setPnlUsd(raw);
+    const val = Number(raw);
+    if (raw.trim() === '' || !Number.isFinite(val)) return;
+
+    if (!partialCloseEnabled) {
+      if (val > 0.01) setOutcome('WIN');
+      else if (val < -0.01) setOutcome('LOSS');
+      else setOutcome('BE');
+    }
+
+    const riskDollar = getEffectiveDollarRisk();
+    if (riskDollar > 0 && !partialCloseEnabled) {
+      setRMultiple((Math.round((val / riskDollar) * 100) / 100).toString());
+    }
+  };
+
   const updatePartialCalc = (tp1Pct: string, tp1R: string, runner: RunnerStatus) => {
     setPartialTp1Percent(tp1Pct);
     setPartialTp1R(tp1R);
@@ -283,11 +304,10 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
       tp1Percent: Number(tp1Pct) || 50,
       tp1R: Number(tp1R) || 1.5,
       runnerStatus: runner,
-      fullTpR: plannedRR ?? 2.5,
+      fullTpR: autoRisk.plannedRR ?? 2.5,
     });
     setRMultiple(String(computedR));
-    const riskDollar =
-      (riskSettings.accountBalance * (Number(riskPercent) || riskSettings.defaultRiskPercent)) / 100;
+    const riskDollar = getEffectiveDollarRisk();
     setPnlUsd((computedR * riskDollar).toFixed(2));
   };
 
@@ -302,114 +322,68 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     setCalcOpen(false);
   };
 
-  const handleScanMt5 = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleChartFilePick = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    slot: 'entry' | 'exit'
+  ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-
-    setError(null);
-    setScanBanner(null);
-    setScanningMt5(true);
-
     try {
       const compressed = await compressImageToDataUrl(file);
-      setMt5Screenshot(compressed);
-
-      const resp = await fetch('/api/mt5/scan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageDataUrl: compressed }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        throw new Error(data.error || 'Could not scan MT5 screenshot.');
-      }
-
-      const scan = data.scan as MT5ScanResult;
-      setPair(scan.pair);
-      setCalcPair(scan.pair);
-      setDirection(scan.direction);
-
-      if (scan.entryPrice !== null) {
-        setEntryPrice(String(scan.entryPrice));
-        setCalcEntry(String(scan.entryPrice));
-      }
-      if (scan.stopLoss !== null) {
-        setStopLoss(String(scan.stopLoss));
-        setCalcSl(String(scan.stopLoss));
-      }
-      if (scan.takeProfit !== null) {
-        setTakeProfit(String(scan.takeProfit));
-      }
-      if (scan.lotSize !== null && scan.lotSize > 0) {
-        setLotSize(scan.lotSize.toFixed(2));
-      }
-      if (scan.tradeDate) {
-        setTradeDate(scan.tradeDate);
-      }
-      if (scan.tradeTime) {
-        setSession(inferSessionFromTime(scan.tradeTime, eatStatus.session));
-      }
-      if (scan.pnlUsd !== null) {
-        setPnlUsd(scan.pnlUsd.toFixed(2));
-        if (scan.pnlUsd > 0) setOutcome('WIN');
-        else if (scan.pnlUsd < 0) setOutcome('LOSS');
-        else setOutcome('BE');
-
-        const riskDollar =
-          (riskSettings.accountBalance *
-            (Number(riskPercent) || riskSettings.defaultRiskPercent)) /
-          100;
-        if (riskDollar > 0) {
-          setRMultiple((scan.pnlUsd / riskDollar).toFixed(2));
-        }
-      }
-
-      if (scan.entryPrice && scan.stopLoss && scan.takeProfit) {
-        const rr = calculatePlannedRR(
-          scan.direction,
-          scan.entryPrice,
-          scan.stopLoss,
-          scan.takeProfit
-        );
-        if (rr !== null && rr >= 2) {
-          setConfluences((prev) =>
-            prev.includes('R:R >= 1:2') ? prev : [...prev, 'R:R >= 1:2']
-          );
-        }
-      }
-
-      if (scan.tradeTime || scan.summary) {
-        const timeNote = scan.tradeTime ? `MT5 Time: ${scan.tradeTime}` : '';
-        setNotes((prev) => {
-          if (prev.trim()) return prev;
-          return [timeNote, scan.summary].filter(Boolean).join(' · ');
-        });
-      }
-
-      setScanBanner(scan.summary);
+      if (slot === 'entry') setEntryScreenshot(compressed);
+      else setExitScreenshot(compressed);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      const upper = msg.toUpperCase();
-      setError(
-        upper.includes('LOAD FAILED') || upper.includes('FAILED TO FETCH')
-          ? 'Connection interrupted while scanning the MT5 screenshot. Please try again.'
-          : msg || 'Unable to scan MT5 screenshot, but image was attached.'
-      );
-    } finally {
-      setScanningMt5(false);
+      setError(err instanceof Error ? err.message : 'Unable to attach chart image.');
     }
   };
 
-  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleMt5ReportImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+
+    setImporting(true);
+    setImportFeedback(null);
     try {
-      const compressed = await compressImageToDataUrl(file);
-      setMt5Screenshot(compressed);
+      const content = await file.text();
+      const parsed = parseMt5ReportFile({
+        content,
+        fileName: file.name,
+        existingTrades: trades,
+        accountMode,
+        riskSettings,
+      });
+
+      if (parsed.error) {
+        setImportFeedback({ type: 'error', message: parsed.error });
+        return;
+      }
+
+      if (parsed.drafts.length === 0) {
+        setImportFeedback({
+          type: 'success',
+          message: `All ${parsed.totalParsed} closed trades in "${file.name}" are already in your journal (${parsed.skippedDuplicates} duplicates skipped).`,
+        });
+        return;
+      }
+
+      const saved = await onImportTrades(parsed.drafts);
+      const totalDupes = parsed.skippedDuplicates + saved.skippedDuplicates;
+      const acctLabel = ACCOUNT_TYPES.find((a) => a.id === accountMode)?.label ?? 'Live';
+      setImportFeedback({
+        type: 'success',
+        message: `Imported ${saved.imported} closed ${
+          saved.imported === 1 ? 'trade' : 'trades'
+        } into ${acctLabel}${totalDupes > 0 ? ` (${totalDupes} duplicates skipped)` : ''}.`,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to attach screenshot.');
+      setImportFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to parse MT5 report file.',
+      });
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -433,19 +407,23 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     }
 
     const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(tradeDate) ? tradeDate : eatStatus.dateKey;
+    const computedRiskPct =
+      autoRisk.riskPercent !== null && autoRisk.riskPercent > 0
+        ? Math.min(100, autoRisk.riskPercent)
+        : Number(riskPercent) || riskSettings.defaultRiskPercent;
 
     setSaving(true);
     try {
       await onSaveTrade({
         accountType: accountMode,
-        pair,
+        pair: pair.trim().toUpperCase(),
         direction,
         session,
         entryPrice: eNum,
         stopLoss: slNum,
         takeProfit: tpNum,
         lotSize: lotNum,
-        riskPercent: Number(riskPercent) || riskSettings.defaultRiskPercent,
+        riskPercent: computedRiskPct,
         pnlUsd: Number(pnlUsd || 0),
         rMultiple: Number(rMultiple || 0),
         outcome,
@@ -458,7 +436,8 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
         mistakes,
         grade,
         notes: notes.trim() || undefined,
-        mt5Screenshot,
+        mt5Screenshot: entryScreenshot,
+        tvScreenshot: exitScreenshot,
         tradeDate: safeDate,
       });
 
@@ -469,9 +448,9 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
       setPnlUsd('');
       setMistakes([]);
       setNotes('');
-      setMt5Screenshot(undefined);
+      setEntryScreenshot(undefined);
+      setExitScreenshot(undefined);
       setPrefillNotice(null);
-      setScanBanner(null);
       window.setTimeout(() => setSavedOk(false), 2400);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save trade.');
@@ -483,9 +462,13 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
   const gradeStyle =
     grade === 'A+'
       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+      : grade === 'A'
+      ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
       : grade === 'B'
       ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
       : 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+
+  const accountLabel = ACCOUNT_TYPES.find((a) => a.id === accountMode)?.label ?? 'Live';
 
   return (
     <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-4 pb-24 space-y-4">
@@ -516,7 +499,7 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
       {prefillNotice && (
         <div className="rounded-2xl bg-emerald-500/12 border border-emerald-500/35 px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-emerald-200">
-            <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{prefillNotice}</span>
           </div>
           <button
@@ -530,48 +513,58 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
         </div>
       )}
 
-      {/* Scan MT5 Screenshot (Gemini Vision Auto-Fill) right above Log Execution */}
-      <section className="rounded-2xl bg-[#111827] border border-emerald-500/30 p-3.5 sm:p-4 space-y-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="font-display font-semibold text-sm text-slate-100">
-              Scan MT5 Screenshot
-            </h2>
+      {/* Local MT5 HTML/CSV Report Bulk Importer */}
+      <section className="rounded-2xl bg-[#111827] border border-[#1E293B] p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
+              <h2 className="font-display font-semibold text-sm text-slate-100">
+                MT5 Report Bulk Importer
+              </h2>
+            </div>
             <p className="text-xs text-slate-400">
-              Auto-fills Pair, Buy/Sell, Entry, SL, TP, Lots, Date/Time &amp; PnL and attaches the shot.
+              Parses MetaTrader 5 HTML or CSV trade history locally into{' '}
+              <span className="text-slate-200 font-medium">{accountLabel}</span> with zero duplicates.
             </p>
           </div>
 
-          <label className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-2 shrink-0 cursor-pointer transition-colors">
-            {scanningMt5 ? (
+          <label className="min-h-[42px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-2 shrink-0 cursor-pointer transition-colors">
+            {importing ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Scanning...</span>
+                <span>Importing...</span>
               </>
             ) : (
               <>
-                <Camera className="w-4 h-4" />
-                <span>Scan MT5 Screenshot</span>
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Import MT5 HTML/CSV</span>
               </>
             )}
             <input
               type="file"
-              accept="image/*"
-              disabled={scanningMt5}
+              accept=".html,.htm,.csv,.txt,text/html,text/csv"
+              disabled={importing}
               className="hidden"
-              onChange={handleScanMt5}
+              onChange={handleMt5ReportImport}
             />
           </label>
         </div>
 
-        {scanBanner && (
-          <div className="rounded-xl bg-emerald-500/12 border border-emerald-500/30 px-3 py-2 flex items-center justify-between gap-2 text-xs text-emerald-200">
-            <span>{scanBanner}</span>
+        {importFeedback && (
+          <div
+            className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+              importFeedback.type === 'success'
+                ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
+                : 'bg-rose-500/12 border-rose-500/35 text-rose-200'
+            }`}
+          >
+            <span>{importFeedback.message}</span>
             <button
               type="button"
-              onClick={() => setScanBanner(null)}
-              aria-label="Dismiss scan summary"
-              className="text-emerald-300 hover:text-white shrink-0 cursor-pointer"
+              onClick={() => setImportFeedback(null)}
+              aria-label="Dismiss import notice"
+              className="opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -707,10 +700,7 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
             </h1>
             <p className="text-xs text-slate-400">
               Tagging into{' '}
-              <span className="text-slate-200 font-medium">
-                {ACCOUNT_TYPES.find((a) => a.id === accountMode)?.label ?? 'Live'}
-              </span>{' '}
-              account.
+              <span className="text-slate-200 font-medium">{accountLabel}</span> account.
             </p>
           </div>
           <span className={`px-2.5 py-1 rounded-xl border text-xs font-bold ${gradeStyle}`}>
@@ -822,7 +812,7 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {SETUP_TAGS.map((tag) => (
+          {SETUP_TAGS.filter((t) => t !== 'MT5 Import').map((tag) => (
             <button
               key={tag}
               type="button"
@@ -866,7 +856,7 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
           </label>
           <label className="space-y-1 block">
             <span className="text-[11px] text-slate-400">
-              Take Profit {plannedRR ? `(1:${plannedRR})` : ''}
+              Take Profit {autoRisk.plannedRR ? `(1:${autoRisk.plannedRR})` : ''}
             </span>
             <input
               type="number"
@@ -892,14 +882,66 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
           </label>
         </div>
 
+        {/* Live Auto Risk & R-Multiple Engine Strip */}
+        <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#090D16] border border-[#1E293B] p-3">
+          <div>
+            <p className="text-[10px] text-slate-400">Auto Dollar Risk</p>
+            <p className="font-mono-num text-sm font-bold text-rose-400 mt-0.5">
+              {autoRisk.dollarRisk !== null
+                ? `-${formatCurrency(autoRisk.dollarRisk, false)}`
+                : '—'}
+            </p>
+            {autoRisk.riskPercent !== null && (
+              <p className="font-mono-num text-[10px] text-slate-500">
+                {autoRisk.riskPercent.toFixed(2)}%
+                {autoRisk.stopLabel ? ` · ${autoRisk.stopLabel}` : ''}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <p className="text-[10px] text-slate-400">Planned R:R</p>
+            <p
+              className={`font-mono-num text-sm font-bold mt-0.5 ${
+                autoRisk.plannedRR !== null && autoRisk.plannedRR >= 2
+                  ? 'text-emerald-400'
+                  : 'text-slate-200'
+              }`}
+            >
+              {autoRisk.plannedRR !== null ? `1:${autoRisk.plannedRR.toFixed(2)}` : '—'}
+            </p>
+            <p className="text-[10px] text-slate-500">From Entry / SL / TP</p>
+          </div>
+
+          <div>
+            <p className="text-[10px] text-slate-400">Realized R</p>
+            <p
+              className={`font-mono-num text-sm font-bold mt-0.5 ${
+                Number(rMultiple) > 0
+                  ? 'text-emerald-400'
+                  : Number(rMultiple) < 0
+                  ? 'text-rose-400'
+                  : 'text-slate-200'
+              }`}
+            >
+              {autoRisk.realizedR !== null
+                ? `${autoRisk.realizedR >= 0 ? '+' : ''}${autoRisk.realizedR.toFixed(2)}R`
+                : pnlUsd.trim() !== ''
+                ? `${Number(rMultiple) >= 0 ? '+' : ''}${Number(rMultiple).toFixed(2)}R`
+                : '—'}
+            </p>
+            <p className="text-[10px] text-slate-500">Net PnL ÷ Risk</p>
+          </div>
+        </div>
+
         {/* SMC Confluence Score Checklist */}
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-200">
-              SMC Confluence Score
+              SMC Setup Grader
             </span>
             <span className="text-[11px] text-slate-400">
-              4–5 = A+ · 3 = B · ≤2 = C
+              5 = A+ · 4 = A · 3 = B · ≤2 = C
             </span>
           </div>
 
@@ -1029,7 +1071,7 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
               <span className="text-[11px] text-slate-400">Risk (%)</span>
               <input
                 type="number"
-                step="0.1"
+                step="0.01"
                 value={riskPercent}
                 onChange={(e) => setRiskPercent(e.target.value)}
                 className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
@@ -1047,13 +1089,13 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
               />
             </label>
             <label className="space-y-1 block">
-              <span className="text-[11px] text-slate-400">PnL ($)</span>
+              <span className="text-[11px] text-slate-400">Net PnL ($)</span>
               <input
                 type="number"
                 step="0.01"
                 required
                 value={pnlUsd}
-                onChange={(e) => setPnlUsd(e.target.value)}
+                onChange={(e) => handlePnlChange(e.target.value)}
                 placeholder="200.00"
                 className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
               />
@@ -1092,47 +1134,91 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
           </div>
         </div>
 
-        {/* MT5 Execution Screenshot */}
-        <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-300">MT5 Screenshot</span>
-            {mt5Screenshot && (
+        {/* Local Entry & Exit Chart Screenshots */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-300">Entry Chart (Local)</span>
+              {entryScreenshot && (
+                <button
+                  type="button"
+                  onClick={() => setEntryScreenshot(undefined)}
+                  className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            {entryScreenshot ? (
               <button
                 type="button"
-                onClick={() => setMt5Screenshot(undefined)}
-                className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                onClick={() =>
+                  onOpenLightbox([{ src: entryScreenshot, label: `${pair} Entry Chart` }], 0)
+                }
+                className="w-full h-28 rounded-lg overflow-hidden border border-[#1E293B] cursor-pointer"
               >
-                Remove
+                <img
+                  src={entryScreenshot}
+                  alt="Entry chart preview"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
               </button>
+            ) : (
+              <label className="h-20 rounded-lg border border-dashed border-slate-700 hover:border-emerald-500/50 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-emerald-300 text-xs cursor-pointer transition-colors">
+                <ImagePlus className="w-4 h-4" />
+                <span>Attach Entry Chart</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handleChartFilePick(e, 'entry')}
+                />
+              </label>
             )}
           </div>
-          {mt5Screenshot ? (
-            <button
-              type="button"
-              onClick={() =>
-                onOpenLightbox([{ src: mt5Screenshot, label: `${pair} MT5 Screenshot` }], 0)
-              }
-              className="w-full h-28 rounded-lg overflow-hidden border border-[#1E293B] cursor-pointer"
-            >
-              <img
-                src={mt5Screenshot}
-                alt="MT5 preview"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            </button>
-          ) : (
-            <label className="h-20 rounded-lg border border-dashed border-slate-700 hover:border-emerald-500/50 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-emerald-300 text-xs cursor-pointer transition-colors">
-              <ImagePlus className="w-4 h-4" />
-              <span>Attach MT5 Shot</span>
-              <input
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={handleFilePick}
-              />
-            </label>
-          )}
+
+          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-300">Exit Chart (Local)</span>
+              {exitScreenshot && (
+                <button
+                  type="button"
+                  onClick={() => setExitScreenshot(undefined)}
+                  className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            {exitScreenshot ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenLightbox([{ src: exitScreenshot, label: `${pair} Exit Chart` }], 0)
+                }
+                className="w-full h-28 rounded-lg overflow-hidden border border-[#1E293B] cursor-pointer"
+              >
+                <img
+                  src={exitScreenshot}
+                  alt="Exit chart preview"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            ) : (
+              <label className="h-20 rounded-lg border border-dashed border-slate-700 hover:border-sky-500/50 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-sky-300 text-xs cursor-pointer transition-colors">
+                <ImagePlus className="w-4 h-4" />
+                <span>Attach Exit Chart</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handleChartFilePick(e, 'exit')}
+                />
+              </label>
+            )}
+          </div>
         </div>
 
         <label className="space-y-1.5 block">

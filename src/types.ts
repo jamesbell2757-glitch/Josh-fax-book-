@@ -1,9 +1,9 @@
-export type Pair = 'XAUUSD' | 'BTC' | 'EURUSD' | 'GBPUSD';
+export type Pair = string;
 export type Direction = 'BUY' | 'SELL';
 export type KillzoneSession = 'Asian' | 'London Killzone' | 'New York Killzone' | 'Off-Session';
 export type Outcome = 'WIN' | 'PARTIAL_WIN' | 'LOSS' | 'BE';
 export type RunnerStatus = 'BE' | 'TP2' | 'STOPPED' | 'OPEN';
-export type SetupGrade = 'A+' | 'B' | 'C';
+export type SetupGrade = 'A+' | 'A' | 'B' | 'C';
 export type BiasDirection = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 export type AccountType = 'LIVE' | 'PROP_FIRM' | 'BACKTEST';
 
@@ -26,18 +26,18 @@ export const MISTAKE_TAGS = [
 export type MistakeTag = (typeof MISTAKE_TAGS)[number];
 
 export type ConfluenceKey =
-  | 'HTF Bias Aligned'
-  | 'Liquidity Swept'
-  | 'Unmitigated OB/FVG'
-  | 'Killzone Timing'
-  | 'R:R >= 1:2';
+  | 'HTF Bias'
+  | 'Liquidity Sweep'
+  | 'BOS/CHoCH'
+  | 'Order Block / FVG'
+  | 'Killzone';
 
 export const ALL_CONFLUENCES: ConfluenceKey[] = [
-  'HTF Bias Aligned',
-  'Liquidity Swept',
-  'Unmitigated OB/FVG',
-  'Killzone Timing',
-  'R:R >= 1:2',
+  'HTF Bias',
+  'Liquidity Sweep',
+  'BOS/CHoCH',
+  'Order Block / FVG',
+  'Killzone',
 ];
 
 export const SETUP_TAGS = [
@@ -46,9 +46,10 @@ export const SETUP_TAGS = [
   'BOS Retest',
   'Breaker Block',
   'Asian Range Sweep',
+  'MT5 Import',
 ] as const;
 
-export const PAIRS: Pair[] = ['XAUUSD', 'BTC', 'EURUSD', 'GBPUSD'];
+export const PAIRS: string[] = ['XAUUSD', 'BTC', 'EURUSD', 'GBPUSD'];
 
 export interface RiskSettings {
   accountBalance: number;
@@ -78,11 +79,13 @@ export interface TradeEntry {
   partialTp1R?: number;
   runnerStatus?: RunnerStatus;
   setupTag: string;
-  confluences: ConfluenceKey[];
+  confluences: string[];
   mistakes?: string[];
   grade: SetupGrade;
   notes?: string;
-  mt5Screenshot?: string;
+  mt5Screenshot?: string; // Entry chart image (local compressed data URL)
+  tvScreenshot?: string;  // Exit chart image (local compressed data URL)
+  externalTicketId?: string;
   tradeDate: string; // YYYY-MM-DD (EAT)
   createdAtMs: number;
 }
@@ -106,45 +109,6 @@ export interface DailyBiasNote {
   newsEvents: string;
 }
 
-export interface JKTradePlan {
-  hasSetup: boolean;
-  summary: string;
-  entry: number | null;
-  stopLoss: number | null;
-  takeProfit: number | null;
-  riskReward: string;
-  setupTag: string;
-}
-
-export interface JKAnalysis {
-  pair: Pair | 'GENERAL';
-  direction: Direction | 'NEUTRAL';
-  bias: string;
-  marketStructure: string;
-  orderBlocksAndFvgs: string;
-  liquidity: string;
-  tradePlan: JKTradePlan;
-  replyText: string;
-}
-
-export interface JKMessage {
-  id: string;
-  role: 'user' | 'model';
-  text: string;
-  imageDataUrl?: string;
-  analysis?: JKAnalysis;
-  isError?: boolean;
-  createdAt: number;
-}
-
-export interface CoachReview {
-  disciplineLabel: string;
-  headline: string;
-  strengths: string[];
-  leaks: string[];
-  actionPlan: string[];
-}
-
 export interface PrefillTradeSetup {
   pair?: Pair;
   direction?: Direction;
@@ -156,17 +120,4 @@ export interface PrefillTradeSetup {
   notes?: string;
 }
 
-export interface MT5ScanResult {
-  pair: Pair;
-  direction: Direction;
-  entryPrice: number | null;
-  stopLoss: number | null;
-  takeProfit: number | null;
-  lotSize: number | null;
-  pnlUsd: number | null;
-  tradeDate: string | null;
-  tradeTime: string | null;
-  summary: string;
-}
-
-export type AppTab = 'journal' | 'log' | 'jk' | 'calendar';
+export type AppTab = 'journal' | 'log' | 'calendar';

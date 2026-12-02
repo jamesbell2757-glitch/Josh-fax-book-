@@ -26,6 +26,7 @@ import { ACCOUNT_TYPES, PAIRS } from '../types';
 import {
   compressImageToDataUrl,
   computeJournalMetrics,
+  computeSessionAndPairEdge,
   formatCurrency,
   formatPrice,
   getEatTimeAndKillzone,
@@ -43,7 +44,8 @@ interface JournalViewProps {
   onDeleteTrade: (tradeId: string) => Promise<void> | void;
   onAttachScreenshot: (
     tradeId: string,
-    dataUrl: string
+    dataUrl: string,
+    slot?: 'mt5' | 'tv'
   ) => Promise<void> | void;
   onOpenLightbox: (images: LightboxImage[], initialIndex?: number) => void;
   onGoToLogTrade: () => void;
@@ -82,6 +84,13 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const stats = useMemo(
     () => computeJournalMetrics(trades, riskSettings.accountBalance),
     [trades, riskSettings.accountBalance]
+  );
+
+  const edgeStats = useMemo(() => computeSessionAndPairEdge(trades), [trades]);
+
+  const availablePairs = useMemo(
+    () => Array.from(new Set([...PAIRS, ...trades.map((t) => t.pair)])),
+    [trades]
   );
 
   const hasActiveFilters = Boolean(
@@ -180,6 +189,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const gradeBadge = (g: SetupGrade) =>
     g === 'A+'
       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+      : g === 'A'
+      ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
       : g === 'B'
       ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
       : 'bg-rose-500/15 text-rose-300 border-rose-500/35';
@@ -424,6 +435,109 @@ export const JournalView: React.FC<JournalViewProps> = ({
         </div>
       </section>
 
+      {/* Session & Pair Edge Performance Card */}
+      <section className="rounded-2xl bg-[#111827] border border-[#1E293B] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display font-semibold text-sm text-slate-100">
+              Session &amp; Pair Edge
+            </h3>
+            <p className="text-xs text-slate-400">
+              Real Win Rate &amp; Net R across Killzones and Symbols
+            </p>
+          </div>
+          <span className="font-mono-num text-[11px] text-slate-400">
+            {trades.length} {trades.length === 1 ? 'trade' : 'trades'}
+          </span>
+        </div>
+
+        {trades.length === 0 ? (
+          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] px-4 py-6 text-center">
+            <p className="text-xs text-slate-400">
+              0 trades logged yet — log a setup or import an MT5 HTML/CSV report to compute your real Session &amp; Pair edge.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {/* By Session (London, NY, Asian) */}
+            <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
+              <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                By Session (EAT)
+              </p>
+              <div className="space-y-1.5">
+                {edgeStats.sessions.map((s) => (
+                  <div
+                    key={s.key}
+                    className="flex items-center justify-between gap-2 py-1.5 border-b last:border-b-0 border-[#1E293B]/70 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-slate-200">{s.label}</span>
+                      <span className="font-mono-num text-[11px] text-slate-500">
+                        {s.trades}T
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono-num shrink-0">
+                      <span className="text-slate-300">
+                        {s.trades > 0 ? `${s.winRate.toFixed(0)}% WR` : '—'}
+                      </span>
+                      <span
+                        className={`font-bold min-w-[60px] text-right ${
+                          s.netR > 0
+                            ? 'text-emerald-400'
+                            : s.netR < 0
+                            ? 'text-rose-400'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {s.netR >= 0 ? '+' : ''}
+                        {s.netR.toFixed(2)}R
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* By Symbol */}
+            <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
+              <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                By Symbol
+              </p>
+              <div className="space-y-1.5">
+                {edgeStats.pairs.map((p) => (
+                  <div
+                    key={p.key}
+                    className="flex items-center justify-between gap-2 py-1.5 border-b last:border-b-0 border-[#1E293B]/70 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-slate-200 truncate">{p.label}</span>
+                      <span className="font-mono-num text-[11px] text-slate-500">
+                        {p.trades}T
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono-num shrink-0">
+                      <span className="text-slate-300">{p.winRate.toFixed(0)}% WR</span>
+                      <span
+                        className={`font-bold min-w-[60px] text-right ${
+                          p.netR > 0
+                            ? 'text-emerald-400'
+                            : p.netR < 0
+                            ? 'text-rose-400'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {p.netR >= 0 ? '+' : ''}
+                        {p.netR.toFixed(2)}R
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* EAT Monthly Calendar */}
       <section className="rounded-2xl bg-[#111827] border border-[#1E293B] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -513,7 +627,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               className="h-10 px-2.5 rounded-xl bg-[#111827] border border-[#1E293B] text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
             >
               <option value="ALL">All Pairs</option>
-              {PAIRS.map((p) => (
+              {availablePairs.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>
@@ -541,6 +655,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
             >
               <option value="ALL">All Grades</option>
               <option value="A+">A+ Setup</option>
+              <option value="A">A Setup</option>
               <option value="B">B Setup</option>
               <option value="C">C Setup</option>
             </select>
@@ -581,7 +696,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               </p>
               <p className="text-xs text-slate-400">
                 {trades.length === 0
-                  ? 'Log your first SMC execution or analyze a chart in JK Assistant.'
+                  ? 'Log your first SMC execution to start tracking your edge.'
                   : 'Clear your search query, date, or filter selection to inspect all trades.'}
               </p>
             </div>
@@ -611,7 +726,13 @@ export const JournalView: React.FC<JournalViewProps> = ({
               if (trade.mt5Screenshot) {
                 images.push({
                   src: trade.mt5Screenshot,
-                  label: `${trade.pair} ${trade.direction} — MT5 Execution`,
+                  label: `${trade.pair} ${trade.direction} — Entry Chart`,
+                });
+              }
+              if (trade.tvScreenshot) {
+                images.push({
+                  src: trade.tvScreenshot,
+                  label: `${trade.pair} ${trade.direction} — Exit Chart`,
                 });
               }
 
@@ -761,18 +882,18 @@ export const JournalView: React.FC<JournalViewProps> = ({
                         >
                           <img
                             src={trade.mt5Screenshot}
-                            alt="MT5 Execution"
+                            alt="Entry Chart"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                           <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
-                            MT5
+                            Entry
                           </span>
                         </button>
                       ) : (
                         <label className="h-12 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-emerald-500/50 text-[11px] text-slate-400 hover:text-emerald-300 flex items-center gap-1.5 cursor-pointer transition-colors">
                           <ImagePlus className="w-3.5 h-3.5" />
-                          <span>+ MT5</span>
+                          <span>+ Entry</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -782,7 +903,44 @@ export const JournalView: React.FC<JournalViewProps> = ({
                               e.target.value = '';
                               if (!file) return;
                               const url = await compressImageToDataUrl(file);
-                              await onAttachScreenshot(trade.id, url);
+                              await onAttachScreenshot(trade.id, url, 'mt5');
+                            }}
+                          />
+                        </label>
+                      )}
+
+                      {trade.tvScreenshot ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenLightbox(images, trade.mt5Screenshot ? 1 : 0)
+                          }
+                          className="relative h-14 w-20 rounded-xl overflow-hidden border border-[#1E293B] hover:border-sky-500/60 transition-colors cursor-pointer"
+                        >
+                          <img
+                            src={trade.tvScreenshot}
+                            alt="Exit Chart"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
+                            Exit
+                          </span>
+                        </button>
+                      ) : (
+                        <label className="h-12 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-sky-500/50 text-[11px] text-slate-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer transition-colors">
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>+ Exit</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              const url = await compressImageToDataUrl(file);
+                              await onAttachScreenshot(trade.id, url, 'tv');
                             }}
                           />
                         </label>
