@@ -13,6 +13,7 @@ import {
   formatCurrency,
   formatPrice,
   getEatTimeAndKillzone,
+  isTradePlanFollowed,
 } from '../utils/trading';
 import type { LightboxImage } from './ImageLightbox';
 
@@ -387,15 +388,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               if (trade.mt5Screenshot) {
                 images.push({
                   src: trade.mt5Screenshot,
-                  label: `${trade.pair} ${trade.direction} — Entry Chart`,
+                  label: `${trade.pair} ${trade.direction} — Before Entry`,
                 });
               }
               if (trade.tvScreenshot) {
                 images.push({
                   src: trade.tvScreenshot,
-                  label: `${trade.pair} ${trade.direction} — Exit Chart`,
+                  label: `${trade.pair} ${trade.direction} — After Close`,
                 });
               }
+              const followed = isTradePlanFollowed(trade);
 
               return (
                 <article
@@ -434,6 +436,28 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       </div>
 
                       <div className="flex items-center flex-wrap gap-1.5 text-[11px]">
+                        <span
+                          className={`px-2 py-0.5 rounded-md border font-semibold ${
+                            followed
+                              ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300'
+                              : 'bg-rose-500/12 border-rose-500/30 text-rose-300'
+                          }`}
+                        >
+                          {followed ? 'Followed Plan' : 'Broke Plan'}
+                        </span>
+                        {trade.mood && (
+                          <span
+                            className={`px-2 py-0.5 rounded-md border font-semibold ${
+                              trade.mood === 'Calm'
+                                ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
+                                : trade.mood === 'Rushed'
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                : 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                            }`}
+                          >
+                            {trade.mood}
+                          </span>
+                        )}
                         <span className="px-2 py-0.5 rounded-md bg-slate-800/70 border border-slate-700/70 text-slate-300">
                           {trade.session}
                         </span>
@@ -527,18 +551,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         >
                           <img
                             src={trade.mt5Screenshot}
-                            alt="Entry Chart"
+                            alt="Before Entry Chart"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                           <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
-                            Entry
+                            Before
                           </span>
                         </button>
                       ) : (
                         <label className="h-10 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-emerald-500/50 text-[11px] text-slate-400 hover:text-emerald-300 flex items-center gap-1.5 cursor-pointer transition-colors">
                           <ImagePlus className="w-3.5 h-3.5" />
-                          <span>+ Entry</span>
+                          <span>+ Before</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -547,8 +571,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               const file = e.target.files?.[0];
                               e.target.value = '';
                               if (!file) return;
-                              const url = await compressImageToDataUrl(file);
-                              await onAttachScreenshot(trade.id, url, 'mt5');
+                              try {
+                                const url = await compressImageToDataUrl(file);
+                                await onAttachScreenshot(trade.id, url, 'mt5');
+                              } catch (err) {
+                                console.warn('Failed to attach before screenshot:', err);
+                              }
                             }}
                           />
                         </label>
@@ -564,18 +592,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         >
                           <img
                             src={trade.tvScreenshot}
-                            alt="Exit Chart"
+                            alt="After Close Chart"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                           <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
-                            Exit
+                            After
                           </span>
                         </button>
                       ) : (
                         <label className="h-10 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-sky-500/50 text-[11px] text-slate-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer transition-colors">
                           <ImagePlus className="w-3.5 h-3.5" />
-                          <span>+ Exit</span>
+                          <span>+ After</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -584,8 +612,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               const file = e.target.files?.[0];
                               e.target.value = '';
                               if (!file) return;
-                              const url = await compressImageToDataUrl(file);
-                              await onAttachScreenshot(trade.id, url, 'tv');
+                              try {
+                                const url = await compressImageToDataUrl(file);
+                                await onAttachScreenshot(trade.id, url, 'tv');
+                              } catch (err) {
+                                console.warn('Failed to attach after screenshot:', err);
+                              }
                             }}
                           />
                         </label>

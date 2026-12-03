@@ -6,6 +6,9 @@ export type RunnerStatus = 'BE' | 'TP2' | 'STOPPED' | 'OPEN';
 export type SetupGrade = 'A+' | 'A' | 'B' | 'C';
 export type BiasDirection = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 export type AccountType = 'LIVE' | 'PROP_FIRM' | 'BACKTEST';
+export type TradeMood = 'Calm' | 'Rushed' | 'Angry';
+
+export const TRADE_MOODS: TradeMood[] = ['Calm', 'Rushed', 'Angry'];
 
 export const ACCOUNT_TYPES: Array<{ id: AccountType; label: string }> = [
   { id: 'LIVE', label: 'Live' },
@@ -41,15 +44,17 @@ export const ALL_CONFLUENCES: ConfluenceKey[] = [
 ];
 
 export const SETUP_TAGS = [
-  'OB + FVG',
   'Liquidity Sweep',
-  'BOS Retest',
+  'Fair Value Gap',
+  'Order Block',
+  'BOS',
+  'OB + FVG',
   'Breaker Block',
   'Asian Range Sweep',
   'MT5 Import',
 ] as const;
 
-export const PAIRS: string[] = ['XAUUSD', 'BTC', 'EURUSD', 'GBPUSD'];
+export const PAIRS: string[] = ['XAUUSD', 'BTC', 'EURUSD', 'GBPUSD', 'USDJPY'];
 
 export interface RiskSettings {
   accountBalance: number;
@@ -57,6 +62,7 @@ export interface RiskSettings {
   maxDailyLossUsd: number;
   maxTradesPerDay: number;
   activeAccountType?: AccountType;
+  weeklyFocus?: string;
 }
 
 export interface TradeEntry {
@@ -82,9 +88,11 @@ export interface TradeEntry {
   confluences: string[];
   mistakes?: string[];
   grade: SetupGrade;
+  mood?: TradeMood;
+  followedPlan?: boolean;
   notes?: string;
-  mt5Screenshot?: string; // Entry chart image (local compressed data URL)
-  tvScreenshot?: string;  // Exit chart image (local compressed data URL)
+  mt5Screenshot?: string; // Before-entry marked-up chart
+  tvScreenshot?: string;  // After-close chart
   externalTicketId?: string;
   tradeDate: string; // YYYY-MM-DD (EAT)
   createdAtMs: number;

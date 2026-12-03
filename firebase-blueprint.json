@@ -63,6 +63,10 @@
           "type": "string",
           "enum": ["LIVE", "PROP_FIRM", "BACKTEST"]
         },
+        "weeklyFocus": {
+          "type": "string",
+          "maxLength": 300
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -158,6 +162,13 @@
         "grade": {
           "type": "string",
           "enum": ["A+", "A", "B", "C"]
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["Calm", "Rushed", "Angry"]
+        },
+        "followedPlan": {
+          "type": "boolean"
         },
         "notes": {
           "type": "string",

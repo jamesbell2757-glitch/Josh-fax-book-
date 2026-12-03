@@ -1,14 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Calendar as CalendarIcon,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Compass,
   ImagePlus,
+  Pin,
   Plus,
   Search,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,9 +33,11 @@ import {
   compressImageToDataUrl,
   computeJournalMetrics,
   computeSessionAndPairEdge,
+  computeWeeklyReview,
   formatCurrency,
   formatPrice,
   getEatTimeAndKillzone,
+  isTradePlanFollowed,
 } from '../utils/trading';
 import { EquityCurveChart } from './EquityCurveChart';
 import type { LightboxImage } from './ImageLightbox';
@@ -40,6 +48,7 @@ interface JournalViewProps {
   trades: TradeEntry[];
   riskSettings: RiskSettings;
   dailyBias: DailyBiasNote;
+  onSaveWeeklyFocus: (focus: string) => Promise<void> | void;
   onSaveDailyBias: (note: DailyBiasNote) => Promise<void> | void;
   onDeleteTrade: (tradeId: string) => Promise<void> | void;
   onAttachScreenshot: (
@@ -56,12 +65,29 @@ export const JournalView: React.FC<JournalViewProps> = ({
   trades,
   riskSettings,
   dailyBias,
+  onSaveWeeklyFocus,
   onSaveDailyBias,
   onDeleteTrade,
   onAttachScreenshot,
   onOpenLightbox,
   onGoToLogTrade,
 }) => {
+  // Pinned Next Week's Focus Banner
+  const [focusText, setFocusText] = useState(riskSettings.weeklyFocus ?? '');
+  const [focusSaved, setFocusSaved] = useState(false);
+
+  useEffect(() => {
+    setFocusText(riskSettings.weeklyFocus ?? '');
+  }, [riskSettings.weeklyFocus]);
+
+  const handleSaveFocus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSaveWeeklyFocus(focusText.trim());
+    setFocusSaved(true);
+    window.setTimeout(() => setFocusSaved(false), 1800);
+  };
+
+  // Collapsible Today's HTF Bias
   const [planOpen, setPlanOpen] = useState(false);
   const [bias, setBias] = useState<BiasDirection>(dailyBias.bias);
   const [htfNotes, setHtfNotes] = useState(dailyBias.htfNotes);
@@ -74,6 +100,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
     setNewsEvents(dailyBias.newsEvents);
   }, [dailyBias]);
 
+  // Weekly Review Week Selector
+  const [weekOffset, setWeekOffset] = useState(0);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [pairFilter, setPairFilter] = useState<'ALL' | Pair>('ALL');
   const [outcomeFilter, setOutcomeFilter] = useState<'ALL' | Outcome>('ALL');
@@ -81,9 +110,16 @@ export const JournalView: React.FC<JournalViewProps> = ({
   const [dateFilter, setDateFilter] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const todayKey = getEatTimeAndKillzone().dateKey;
+
   const stats = useMemo(
     () => computeJournalMetrics(trades, riskSettings.accountBalance),
     [trades, riskSettings.accountBalance]
+  );
+
+  const weeklyReview = useMemo(
+    () => computeWeeklyReview(trades, todayKey, weekOffset),
+    [trades, todayKey, weekOffset]
   );
 
   const edgeStats = useMemo(() => computeSessionAndPairEdge(trades), [trades]);
@@ -126,7 +162,6 @@ export const JournalView: React.FC<JournalViewProps> = ({
   }, [trades, searchQuery, pairFilter, outcomeFilter, gradeFilter, dateFilter]);
 
   const calendar = useMemo(() => {
-    const todayKey = getEatTimeAndKillzone().dateKey;
     const [yStr, mStr] = todayKey.split('-');
     const year = Number(yStr);
     const monthIdx = Number(mStr) - 1;
@@ -172,7 +207,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
     });
 
     return { monthLabel, cells };
-  }, [trades]);
+  }, [trades, todayKey]);
 
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,8 +239,57 @@ export const JournalView: React.FC<JournalViewProps> = ({
       ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
       : 'bg-slate-700/60 text-slate-300 border-slate-600/60';
 
+  const moodBadge = (m: TradeEntry['mood']) =>
+    m === 'Calm'
+      ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
+      : m === 'Rushed'
+      ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+      : 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-5 pt-4 pb-24 space-y-5">
+      {/* Pinned "Next Week's Focus" Banner */}
+      <section className="rounded-2xl bg-[#111827] border border-emerald-500/35 p-3.5 sm:p-4">
+        <form onSubmit={handleSaveFocus} className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Pin className="w-4 h-4 text-emerald-400 shrink-0" />
+              <h2 className="font-display font-bold text-sm text-slate-100">
+                Next Week&apos;s Focus
+              </h2>
+            </div>
+            <span className="text-[11px] text-slate-400">
+              Single rule or habit to fix
+            </span>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              maxLength={300}
+              value={focusText}
+              onChange={(e) => setFocusText(e.target.value)}
+              placeholder="Write one concrete rule for next week (e.g., Zero rushed entries before London liquidity sweep)..."
+              aria-label="Next week's focus rule"
+              className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-[#090D16] border border-[#1E293B] text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+            />
+            <button
+              type="submit"
+              className="min-h-[42px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+            >
+              {focusSaved ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Pinned</span>
+                </>
+              ) : (
+                <span>Pin Rule</span>
+              )}
+            </button>
+          </div>
+        </form>
+      </section>
+
       {/* Collapsible Today's HTF Bias & News Reminder */}
       <section className="rounded-2xl bg-[#111827] border border-[#1E293B] overflow-hidden">
         <button
@@ -393,6 +477,299 @@ export const JournalView: React.FC<JournalViewProps> = ({
             {stats.maxDrawdownPercent.toFixed(1)}% peak-to-trough
           </p>
         </div>
+      </section>
+
+      {/* Weekly Review Mode: Followed the Plan vs. Broke the Plan */}
+      <section className="rounded-2xl bg-[#111827] border border-[#1E293B] p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display font-bold text-base text-slate-100">
+              Weekly Review Mode
+            </h2>
+            <p className="text-xs text-slate-400">
+              Audit rule discipline ({weeklyReview.weekRange.label} EAT) — not just wins and losses
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {weekOffset !== 0 && (
+              <button
+                type="button"
+                onClick={() => setWeekOffset(0)}
+                className="h-9 px-2.5 rounded-xl bg-[#090D16] border border-[#1E293B] text-xs font-medium text-emerald-400 hover:bg-slate-800 cursor-pointer"
+              >
+                This Week
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setWeekOffset((w) => w - 1)}
+              aria-label="Previous week"
+              className="w-9 h-9 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="px-2.5 font-mono-num text-xs text-slate-200 whitespace-nowrap">
+              {weeklyReview.weekRange.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setWeekOffset((w) => w + 1)}
+              disabled={weekOffset >= 0}
+              aria-label="Next week"
+              className="w-9 h-9 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 flex items-center justify-center cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Core Rule Metrics: Cost of Trading vs Luck + Emotion Leaks */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-sky-300">
+                Cost of Trading
+              </span>
+              <ShieldCheck className="w-4 h-4 text-sky-400" />
+            </div>
+            <p className="font-mono-num text-base font-bold text-slate-100">
+              {weeklyReview.costOfTradingCount}{' '}
+              {weeklyReview.costOfTradingCount === 1 ? 'loss' : 'losses'} followed plan
+            </p>
+            <p className="font-mono-num text-[11px] text-slate-400">
+              {weeklyReview.costOfTradingUsd > 0
+                ? `-${formatCurrency(weeklyReview.costOfTradingUsd, false)} disciplined risk`
+                : 'No planned losses this week'}
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-amber-300">
+                Luck (Rule-Break Wins)
+              </span>
+              <Sparkles className="w-4 h-4 text-amber-400" />
+            </div>
+            <p className="font-mono-num text-base font-bold text-amber-300">
+              {weeklyReview.luckWinsCount}{' '}
+              {weeklyReview.luckWinsCount === 1 ? 'win' : 'wins'} broke plan
+            </p>
+            <p className="font-mono-num text-[11px] text-slate-400">
+              {weeklyReview.luckWinsUsd > 0
+                ? `${formatCurrency(weeklyReview.luckWinsUsd, true)} lucky profit to avoid trusting`
+                : '0 lucky rule-breaking wins'}
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-rose-300">
+                Emotion Leak Flags
+              </span>
+              <AlertTriangle className="w-4 h-4 text-rose-400" />
+            </div>
+            {weeklyReview.emotionLeaks.length === 0 ? (
+              <>
+                <p className="text-sm font-semibold text-emerald-300">
+                  No Emotion Leaks
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  0 Rushed or Angry losing trades this week
+                </p>
+              </>
+            ) : (
+              <div className="space-y-1">
+                {weeklyReview.emotionLeaks.map((leak) => (
+                  <p key={leak.mood} className="text-xs font-medium text-rose-200">
+                    {leak.message}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Side-by-Side Buckets: Followed the Plan vs Broke the Plan */}
+        {weeklyReview.totalTrades === 0 ? (
+          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] px-4 py-6 text-center">
+            <p className="text-xs text-slate-400">
+              0 trades logged for {weeklyReview.weekRange.label}. Log a 5-point trade or import an MT5 report to start your weekly review.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {/* Bucket 1: Followed the Plan */}
+            <div className="rounded-xl bg-[#090D16] border border-emerald-500/30 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#1E293B]">
+                <div>
+                  <h3 className="font-display font-bold text-sm text-emerald-300">
+                    Followed the Plan ({weeklyReview.followedTrades.length})
+                  </h3>
+                  <p className="font-mono-num text-[11px] text-slate-400">
+                    {weeklyReview.followedWinRate.toFixed(1)}% WR
+                  </p>
+                </div>
+                <span
+                  className={`font-mono-num text-sm font-bold ${
+                    weeklyReview.followedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {formatCurrency(weeklyReview.followedPnl, true)}
+                </span>
+              </div>
+
+              {weeklyReview.followedTrades.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3 text-center">
+                  No plan-following trades this week.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {weeklyReview.followedTrades.map((t) => (
+                    <div
+                      key={t.id}
+                      className="rounded-lg bg-[#111827] border border-[#1E293B] px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          <span className="font-display font-bold text-xs text-slate-100">
+                            {t.pair}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold ${
+                              t.direction === 'BUY' ? 'text-sky-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {t.direction}
+                          </span>
+                          {t.mood && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${moodBadge(
+                                t.mood
+                              )}`}
+                            >
+                              {t.mood}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {t.tradeDate} · {t.setupTag}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0 font-mono-num">
+                        <p
+                          className={`text-xs font-bold ${
+                            t.pnlUsd > 0
+                              ? 'text-emerald-400'
+                              : t.pnlUsd < 0
+                              ? 'text-rose-400'
+                              : 'text-slate-300'
+                          }`}
+                        >
+                          {formatCurrency(t.pnlUsd, true)}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {t.rMultiple >= 0 ? '+' : ''}
+                          {t.rMultiple.toFixed(2)}R
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Bucket 2: Broke the Plan */}
+            <div className="rounded-xl bg-[#090D16] border border-rose-500/30 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#1E293B]">
+                <div>
+                  <h3 className="font-display font-bold text-sm text-rose-300">
+                    Broke the Plan ({weeklyReview.brokeTrades.length})
+                  </h3>
+                  <p className="font-mono-num text-[11px] text-slate-400">
+                    {weeklyReview.brokeWinRate.toFixed(1)}% WR
+                  </p>
+                </div>
+                <span
+                  className={`font-mono-num text-sm font-bold ${
+                    weeklyReview.brokePnl >= 0 ? 'text-amber-300' : 'text-rose-400'
+                  }`}
+                >
+                  {formatCurrency(weeklyReview.brokePnl, true)}
+                </span>
+              </div>
+
+              {weeklyReview.brokeTrades.length === 0 ? (
+                <p className="text-xs text-emerald-300/80 py-3 text-center">
+                  Zero rule-breaking trades this week. Clean discipline.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {weeklyReview.brokeTrades.map((t) => (
+                    <div
+                      key={t.id}
+                      className="rounded-lg bg-[#111827] border border-[#1E293B] px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          <span className="font-display font-bold text-xs text-slate-100">
+                            {t.pair}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold ${
+                              t.direction === 'BUY' ? 'text-sky-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {t.direction}
+                          </span>
+                          {t.mood && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${moodBadge(
+                                t.mood
+                              )}`}
+                            >
+                              {t.mood}
+                            </span>
+                          )}
+                          {(t.outcome === 'WIN' || t.outcome === 'PARTIAL_WIN' || t.pnlUsd > 0.01) && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-300">
+                              Luck
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {t.tradeDate} · {t.setupTag}
+                          {t.mistakes && t.mistakes.length > 0
+                            ? ` · ${t.mistakes.join(', ')}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0 font-mono-num">
+                        <p
+                          className={`text-xs font-bold ${
+                            t.pnlUsd > 0
+                              ? 'text-amber-300'
+                              : t.pnlUsd < 0
+                              ? 'text-rose-400'
+                              : 'text-slate-300'
+                          }`}
+                        >
+                          {formatCurrency(t.pnlUsd, true)}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {t.rMultiple >= 0 ? '+' : ''}
+                          {t.rMultiple.toFixed(2)}R
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Equity Curve & Setup Tag Breakdown */}
@@ -672,7 +1049,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
             aria-label="Search trades by currency pair or setup tag"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search pair or setup tag (e.g. XAUUSD, OB + FVG, Liquidity Sweep)..."
+            placeholder="Search pair or setup tag (e.g. USDJPY, XAUUSD, Liquidity Sweep)..."
             className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-[#111827] border border-[#1E293B] text-sm sm:text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
           />
           {searchQuery && (
@@ -696,7 +1073,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
               </p>
               <p className="text-xs text-slate-400">
                 {trades.length === 0
-                  ? 'Log your first SMC execution to start tracking your edge.'
+                  ? 'Log your first 5-point execution to start tracking your edge.'
                   : 'Clear your search query, date, or filter selection to inspect all trades.'}
               </p>
             </div>
@@ -726,15 +1103,16 @@ export const JournalView: React.FC<JournalViewProps> = ({
               if (trade.mt5Screenshot) {
                 images.push({
                   src: trade.mt5Screenshot,
-                  label: `${trade.pair} ${trade.direction} — Entry Chart`,
+                  label: `${trade.pair} ${trade.direction} — Before Entry`,
                 });
               }
               if (trade.tvScreenshot) {
                 images.push({
                   src: trade.tvScreenshot,
-                  label: `${trade.pair} ${trade.direction} — Exit Chart`,
+                  label: `${trade.pair} ${trade.direction} — After Close`,
                 });
               }
+              const followed = isTradePlanFollowed(trade);
 
               return (
                 <article
@@ -773,6 +1151,24 @@ export const JournalView: React.FC<JournalViewProps> = ({
                       </div>
 
                       <div className="flex items-center flex-wrap gap-1.5 text-[11px]">
+                        <span
+                          className={`px-2 py-0.5 rounded-md border font-semibold ${
+                            followed
+                              ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300'
+                              : 'bg-rose-500/12 border-rose-500/30 text-rose-300'
+                          }`}
+                        >
+                          {followed ? 'Followed Plan' : 'Broke Plan'}
+                        </span>
+                        {trade.mood && (
+                          <span
+                            className={`px-2 py-0.5 rounded-md border font-semibold ${moodBadge(
+                              trade.mood
+                            )}`}
+                          >
+                            {trade.mood}
+                          </span>
+                        )}
                         <span className="px-2 py-0.5 rounded-md bg-slate-800/70 border border-slate-700/70 text-slate-300">
                           {trade.session}
                         </span>
@@ -832,9 +1228,9 @@ export const JournalView: React.FC<JournalViewProps> = ({
                       </p>
                     </div>
                     <div>
-                      <p className="text-[10px] text-slate-500">Lots</p>
+                      <p className="text-[10px] text-slate-500">Risk / Lots</p>
                       <p className="font-mono-num font-medium text-slate-200 mt-0.5">
-                        {trade.lotSize.toFixed(2)}
+                        {trade.riskPercent.toFixed(1)}% · {trade.lotSize.toFixed(2)}
                       </p>
                     </div>
                   </div>
@@ -882,18 +1278,18 @@ export const JournalView: React.FC<JournalViewProps> = ({
                         >
                           <img
                             src={trade.mt5Screenshot}
-                            alt="Entry Chart"
+                            alt="Before Entry Chart"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                           <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
-                            Entry
+                            Before
                           </span>
                         </button>
                       ) : (
                         <label className="h-12 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-emerald-500/50 text-[11px] text-slate-400 hover:text-emerald-300 flex items-center gap-1.5 cursor-pointer transition-colors">
                           <ImagePlus className="w-3.5 h-3.5" />
-                          <span>+ Entry</span>
+                          <span>+ Before</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -902,8 +1298,12 @@ export const JournalView: React.FC<JournalViewProps> = ({
                               const file = e.target.files?.[0];
                               e.target.value = '';
                               if (!file) return;
-                              const url = await compressImageToDataUrl(file);
-                              await onAttachScreenshot(trade.id, url, 'mt5');
+                              try {
+                                const url = await compressImageToDataUrl(file);
+                                await onAttachScreenshot(trade.id, url, 'mt5');
+                              } catch (err) {
+                                console.warn('Failed to attach before screenshot:', err);
+                              }
                             }}
                           />
                         </label>
@@ -919,18 +1319,18 @@ export const JournalView: React.FC<JournalViewProps> = ({
                         >
                           <img
                             src={trade.tvScreenshot}
-                            alt="Exit Chart"
+                            alt="After Close Chart"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                           <span className="absolute bottom-0 inset-x-0 bg-black/75 text-[9px] font-semibold text-slate-200 px-1 py-0.5 text-center">
-                            Exit
+                            After
                           </span>
                         </button>
                       ) : (
                         <label className="h-12 px-2.5 rounded-xl border border-dashed border-slate-700 hover:border-sky-500/50 text-[11px] text-slate-400 hover:text-sky-300 flex items-center gap-1.5 cursor-pointer transition-colors">
                           <ImagePlus className="w-3.5 h-3.5" />
-                          <span>+ Exit</span>
+                          <span>+ After</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -939,8 +1339,12 @@ export const JournalView: React.FC<JournalViewProps> = ({
                               const file = e.target.files?.[0];
                               e.target.value = '';
                               if (!file) return;
-                              const url = await compressImageToDataUrl(file);
-                              await onAttachScreenshot(trade.id, url, 'tv');
+                              try {
+                                const url = await compressImageToDataUrl(file);
+                                await onAttachScreenshot(trade.id, url, 'tv');
+                              } catch (err) {
+                                console.warn('Failed to attach after screenshot:', err);
+                              }
                             }}
                           />
                         </label>

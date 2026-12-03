@@ -215,6 +215,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
         maxDailyLossUsd: Math.max(0, Number(maxLoss) || 300),
         maxTradesPerDay: Math.max(1, Math.round(Number(maxTrades) || 3)),
         activeAccountType: accountMode,
+        weeklyFocus: riskSettings.weeklyFocus,
       });
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 2000);
@@ -256,6 +257,9 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
     } else if (pair === 'EURUSD') {
       setCalcEntry('1.05500');
       setCalcSl('1.05350');
+    } else if (pair === 'USDJPY') {
+      setCalcEntry('150.000');
+      setCalcSl('149.500');
     } else {
       setCalcEntry('1.26800');
       setCalcSl('1.26600');
@@ -551,7 +555,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                         Position Size Calculator
                       </p>
                       <p className="text-xs text-slate-400 truncate">
-                        Instant MT5 lots · XAUUSD, BTC, EUR, GBP
+                        Instant MT5 lots · XAUUSD, BTC, EUR, GBP, JPY
                       </p>
                     </div>
                   </div>
@@ -782,10 +786,10 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
           {section === 'calculator' && (
             <div className="space-y-4">
               <p className="text-xs text-slate-400">
-                Exact MT5 lot sizing for XAUUSD, BTC, EURUSD, and GBPUSD.
+                Exact MT5 lot sizing for XAUUSD, BTC, EURUSD, GBPUSD, and USDJPY.
               </p>
 
-              <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#111827] border border-[#1E293B]">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 p-1 rounded-xl bg-[#111827] border border-[#1E293B]">
                 {PAIRS.map((p) => (
                   <button
                     key={p}

@@ -5,6 +5,7 @@ import type {
   RunnerStatus,
   SetupGrade,
   TradeEntry,
+  TradeMood,
 } from '../types';
 
 export interface EatTimeStatus {
@@ -682,6 +683,172 @@ export function computeMistakeBreakdown(trades: TradeEntry[]): MistakeBreakdownS
   };
 }
 
+export interface WeekRange {
+  startKey: string;
+  endKey: string;
+  label: string;
+}
+
+export function getWeekRangeForOffset(
+  referenceDateKey: string,
+  weekOffset = 0
+): WeekRange {
+  const [y, m, d] = referenceDateKey.split('-').map(Number);
+  const base = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const dayOfWeek = base.getUTCDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const monday = new Date(base.getTime() + (diffToMonday + weekOffset * 7) * 86400000);
+  const sunday = new Date(monday.getTime() + 6 * 86400000);
+
+  const fmtKey = (dt: Date) =>
+    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      dt.getUTCDate()
+    ).padStart(2, '0')}`;
+
+  const fmtShort = (dt: Date) =>
+    dt.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+
+  return {
+    startKey: fmtKey(monday),
+    endKey: fmtKey(sunday),
+    label: `${fmtShort(monday)} – ${fmtShort(sunday)}`,
+  };
+}
+
+export function isTradePlanFollowed(trade: TradeEntry): boolean {
+  if (typeof trade.followedPlan === 'boolean') return trade.followedPlan;
+  return (trade.mistakes?.length ?? 0) === 0;
+}
+
+export interface EmotionLeakFlag {
+  mood: TradeMood;
+  totalTrades: number;
+  losses: number;
+  netPnl: number;
+  message: string;
+}
+
+export interface WeeklyReviewSummary {
+  weekRange: WeekRange;
+  totalTrades: number;
+  followedTrades: TradeEntry[];
+  brokeTrades: TradeEntry[];
+  followedPnl: number;
+  followedWinRate: number;
+  brokePnl: number;
+  brokeWinRate: number;
+  costOfTradingCount: number;
+  costOfTradingUsd: number;
+  luckWinsCount: number;
+  luckWinsUsd: number;
+  emotionLeaks: EmotionLeakFlag[];
+}
+
+export function computeWeeklyReview(
+  trades: TradeEntry[],
+  referenceDateKey: string,
+  weekOffset = 0
+): WeeklyReviewSummary {
+  const weekRange = getWeekRangeForOffset(referenceDateKey, weekOffset);
+  const weekTrades = trades
+    .filter((t) => t.tradeDate >= weekRange.startKey && t.tradeDate <= weekRange.endKey)
+    .sort((a, b) => b.tradeDate.localeCompare(a.tradeDate) || b.createdAtMs - a.createdAtMs);
+
+  const followedTrades: TradeEntry[] = [];
+  const brokeTrades: TradeEntry[] = [];
+
+  let followedWins = 0;
+  let followedPnl = 0;
+  let brokeWins = 0;
+  let brokePnl = 0;
+
+  let costOfTradingCount = 0;
+  let costOfTradingUsd = 0;
+  let luckWinsCount = 0;
+  let luckWinsUsd = 0;
+
+  const moodStats = new Map<
+    TradeMood,
+    { totalTrades: number; losses: number; netPnl: number }
+  >();
+
+  for (const t of weekTrades) {
+    const followed = isTradePlanFollowed(t);
+    const isWin = t.outcome === 'WIN' || t.outcome === 'PARTIAL_WIN' || t.pnlUsd > 0.01;
+    const isLoss = t.outcome === 'LOSS' || t.pnlUsd < -0.01;
+
+    if (followed) {
+      followedTrades.push(t);
+      followedPnl += t.pnlUsd;
+      if (isWin) followedWins++;
+      if (isLoss) {
+        costOfTradingCount++;
+        costOfTradingUsd += Math.abs(t.pnlUsd);
+      }
+    } else {
+      brokeTrades.push(t);
+      brokePnl += t.pnlUsd;
+      if (isWin) {
+        brokeWins++;
+        luckWinsCount++;
+        if (t.pnlUsd > 0) luckWinsUsd += t.pnlUsd;
+      }
+    }
+
+    if (t.mood) {
+      const mEntry = moodStats.get(t.mood) ?? { totalTrades: 0, losses: 0, netPnl: 0 };
+      mEntry.totalTrades += 1;
+      if (isLoss) mEntry.losses += 1;
+      mEntry.netPnl += t.pnlUsd;
+      moodStats.set(t.mood, mEntry);
+    }
+  }
+
+  const emotionLeaks: EmotionLeakFlag[] = [];
+  (['Rushed', 'Angry'] as TradeMood[]).forEach((mood) => {
+    const stat = moodStats.get(mood);
+    if (!stat || stat.losses === 0) return;
+    emotionLeaks.push({
+      mood,
+      totalTrades: stat.totalTrades,
+      losses: stat.losses,
+      netPnl: Math.round(stat.netPnl * 100) / 100,
+      message: `${stat.losses} ${mood.toLowerCase()} ${
+        stat.losses === 1 ? 'trade' : 'trades'
+      } ended in ${stat.losses === 1 ? 'a loss' : 'losses'} (${formatCurrency(
+        stat.netPnl,
+        true
+      )})`,
+    });
+  });
+
+  return {
+    weekRange,
+    totalTrades: weekTrades.length,
+    followedTrades,
+    brokeTrades,
+    followedPnl: Math.round(followedPnl * 100) / 100,
+    followedWinRate:
+      followedTrades.length > 0
+        ? Math.round((followedWins / followedTrades.length) * 1000) / 10
+        : 0,
+    brokePnl: Math.round(brokePnl * 100) / 100,
+    brokeWinRate:
+      brokeTrades.length > 0
+        ? Math.round((brokeWins / brokeTrades.length) * 1000) / 10
+        : 0,
+    costOfTradingCount,
+    costOfTradingUsd: Math.round(costOfTradingUsd * 100) / 100,
+    luckWinsCount,
+    luckWinsUsd: Math.round(luckWinsUsd * 100) / 100,
+    emotionLeaks,
+  };
+}
+
 export function exportTradesToCsv(trades: TradeEntry[]): void {
   const headers = [
     'Date',
@@ -690,6 +857,8 @@ export function exportTradesToCsv(trades: TradeEntry[]): void {
     'Direction',
     'Session',
     'Grade',
+    'Mood',
+    'FollowedPlan',
     'Setup',
     'Entry',
     'StopLoss',
@@ -724,6 +893,8 @@ export function exportTradesToCsv(trades: TradeEntry[]): void {
       t.direction,
       t.session,
       t.grade,
+      t.mood ?? '',
+      t.followedPlan === false ? 'No' : t.followedPlan === true ? 'Yes' : '',
       t.setupTag,
       t.entryPrice,
       t.stopLoss,

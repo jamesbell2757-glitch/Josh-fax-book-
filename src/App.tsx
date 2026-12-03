@@ -329,6 +329,12 @@ export default function App() {
             confluences: Array.isArray(data.confluences) ? data.confluences : [],
             mistakes: Array.isArray(data.mistakes) ? data.mistakes : [],
             grade: data.grade,
+            mood:
+              data.mood === 'Calm' || data.mood === 'Rushed' || data.mood === 'Angry'
+                ? data.mood
+                : undefined,
+            followedPlan:
+              typeof data.followedPlan === 'boolean' ? data.followedPlan : undefined,
             notes: data.notes,
             mt5Screenshot: data.mt5Screenshot,
             tvScreenshot: data.tvScreenshot,
@@ -341,7 +347,12 @@ export default function App() {
         setTrades(loaded);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, tradesPath);
+        if (isOfflineFirestoreError(error)) return;
+        try {
+          handleFirestoreError(error, OperationType.LIST, tradesPath);
+        } catch (err) {
+          console.warn('Trades sync error:', err);
+        }
       }
     );
 
@@ -361,11 +372,13 @@ export default function App() {
             accountBalance: Number(data.accountBalance) || DEFAULT_RISK.accountBalance,
             defaultRiskPercent:
               Number(data.defaultRiskPercent) || DEFAULT_RISK.defaultRiskPercent,
-            maxDailyLossUsd:
-              Number(data.maxDailyLossUsd) ?? DEFAULT_RISK.maxDailyLossUsd,
+            maxDailyLossUsd: Number.isFinite(Number(data.maxDailyLossUsd))
+              ? Number(data.maxDailyLossUsd)
+              : DEFAULT_RISK.maxDailyLossUsd,
             maxTradesPerDay:
               Number(data.maxTradesPerDay) || DEFAULT_RISK.maxTradesPerDay,
             activeAccountType: savedMode,
+            weeklyFocus: typeof data.weeklyFocus === 'string' ? data.weeklyFocus : '',
           });
           if (savedMode) {
             setAccountMode(savedMode);
@@ -373,7 +386,12 @@ export default function App() {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, riskPath);
+        if (isOfflineFirestoreError(error)) return;
+        try {
+          handleFirestoreError(error, OperationType.GET, riskPath);
+        } catch (err) {
+          console.warn('Risk settings sync error:', err);
+        }
       }
     );
 
@@ -407,7 +425,12 @@ export default function App() {
         setPlaybooks(loaded);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, playbooksPath);
+        if (isOfflineFirestoreError(error)) return;
+        try {
+          handleFirestoreError(error, OperationType.LIST, playbooksPath);
+        } catch (err) {
+          console.warn('Playbooks sync error:', err);
+        }
       }
     );
 
@@ -433,7 +456,12 @@ export default function App() {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, biasPath);
+        if (isOfflineFirestoreError(error)) return;
+        try {
+          handleFirestoreError(error, OperationType.GET, biasPath);
+        } catch (err) {
+          console.warn('Daily bias sync error:', err);
+        }
       }
     );
 
@@ -534,6 +562,7 @@ export default function App() {
     const merged: RiskSettings = {
       ...next,
       activeAccountType: next.activeAccountType ?? accountMode,
+      weeklyFocus: next.weeklyFocus ?? riskSettings.weeklyFocus ?? '',
     };
     setRiskSettings(merged);
     if (!user) return;
@@ -546,6 +575,29 @@ export default function App() {
         maxDailyLossUsd: Number(merged.maxDailyLossUsd),
         maxTradesPerDay: Math.max(1, Math.round(merged.maxTradesPerDay)),
         activeAccountType: merged.activeAccountType,
+        ...(merged.weeklyFocus ? { weeklyFocus: merged.weeklyFocus.slice(0, 300) } : { weeklyFocus: '' }),
+        updatedAt: serverTimestamp(),
+      }),
+      OperationType.WRITE,
+      riskPath
+    );
+  };
+
+  const handleSaveWeeklyFocus = async (weeklyFocus: string) => {
+    const trimmed = weeklyFocus.slice(0, 300);
+    const updated: RiskSettings = { ...riskSettings, weeklyFocus: trimmed };
+    setRiskSettings(updated);
+    if (!user) return;
+    const riskPath = `users/${user.uid}/settings/risk`;
+    await runFirestoreMutation(
+      setDoc(doc(db, riskPath), {
+        userId: user.uid,
+        accountBalance: Number(updated.accountBalance),
+        defaultRiskPercent: Number(updated.defaultRiskPercent),
+        maxDailyLossUsd: Number(updated.maxDailyLossUsd),
+        maxTradesPerDay: Math.max(1, Math.round(updated.maxTradesPerDay)),
+        activeAccountType: updated.activeAccountType ?? accountMode,
+        weeklyFocus: trimmed,
         updatedAt: serverTimestamp(),
       }),
       OperationType.WRITE,
@@ -567,6 +619,7 @@ export default function App() {
         maxDailyLossUsd: Number(updated.maxDailyLossUsd),
         maxTradesPerDay: Math.max(1, Math.round(updated.maxTradesPerDay)),
         activeAccountType: mode,
+        weeklyFocus: (updated.weeklyFocus ?? '').slice(0, 300),
         updatedAt: serverTimestamp(),
       }),
       OperationType.WRITE,
@@ -632,6 +685,10 @@ export default function App() {
       confluences: draft.confluences.slice(0, 5),
       ...(cleanMistakes.length > 0 ? { mistakes: cleanMistakes } : {}),
       grade: draft.grade,
+      ...(draft.mood ? { mood: draft.mood } : {}),
+      ...(typeof draft.followedPlan === 'boolean'
+        ? { followedPlan: draft.followedPlan }
+        : {}),
       tradeDate: draft.tradeDate,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -982,6 +1039,7 @@ export default function App() {
               trades={accountTrades}
               riskSettings={riskSettings}
               dailyBias={dailyBias}
+              onSaveWeeklyFocus={handleSaveWeeklyFocus}
               onSaveDailyBias={handleSaveDailyBias}
               onDeleteTrade={handleDeleteTrade}
               onAttachScreenshot={handleAttachScreenshot}

@@ -21,8 +21,16 @@ import type {
   RiskSettings,
   RunnerStatus,
   TradeEntry,
+  TradeMood,
 } from '../types';
-import { ACCOUNT_TYPES, ALL_CONFLUENCES, MISTAKE_TAGS, PAIRS, SETUP_TAGS } from '../types';
+import {
+  ACCOUNT_TYPES,
+  ALL_CONFLUENCES,
+  MISTAKE_TAGS,
+  PAIRS,
+  SETUP_TAGS,
+  TRADE_MOODS,
+} from '../types';
 import {
   calculateGrade,
   calculateLotSize,
@@ -95,36 +103,44 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     setCalcRiskPct(String(riskSettings.defaultRiskPercent));
   }, [riskSettings.accountBalance, riskSettings.defaultRiskPercent]);
 
-  // Trade Entry Form
+  // 5-Point Trade Entry Form State
+  // 1. The Setup
   const [pair, setPair] = useState<Pair>('XAUUSD');
   const [direction, setDirection] = useState<Direction>('BUY');
   const [session, setSession] = useState<KillzoneSession>(eatStatus.session);
   const [tradeDate, setTradeDate] = useState<string>(initialDate || eatStatus.dateKey);
   const [setupTag, setSetupTag] = useState<string>(SETUP_TAGS[0]);
+  const [confluences, setConfluences] = useState<ConfluenceKey[]>(
+    eatStatus.isKillzone ? ['HTF Bias', 'Killzone'] : ['HTF Bias']
+  );
+
+  // 2. The Numbers
   const [entryPrice, setEntryPrice] = useState('');
   const [stopLoss, setStopLoss] = useState('');
   const [takeProfit, setTakeProfit] = useState('');
   const [lotSize, setLotSize] = useState('0.10');
   const [riskPercent, setRiskPercent] = useState(String(riskSettings.defaultRiskPercent));
   const [outcome, setOutcome] = useState<Outcome>('WIN');
-
-  // Partial Close / Runner Support
   const [partialCloseEnabled, setPartialCloseEnabled] = useState(false);
   const [partialTp1Percent, setPartialTp1Percent] = useState('50');
   const [partialTp1R, setPartialTp1R] = useState('1.5');
   const [runnerStatus, setRunnerStatus] = useState<RunnerStatus>('BE');
-
   const [rMultiple, setRMultiple] = useState('2.0');
   const [pnlUsd, setPnlUsd] = useState('');
-  const [confluences, setConfluences] = useState<ConfluenceKey[]>(
-    eatStatus.isKillzone ? ['HTF Bias', 'Killzone'] : ['HTF Bias']
-  );
+
+  // 3. Before & After Screenshots
+  const [beforeScreenshot, setBeforeScreenshot] = useState<string | undefined>(undefined);
+  const [afterScreenshot, setAfterScreenshot] = useState<string | undefined>(undefined);
+
+  // 4. How You Felt
+  const [mood, setMood] = useState<TradeMood>('Calm');
+
+  // 5. Followed Your Plan?
+  const [followedPlan, setFollowedPlan] = useState<boolean>(true);
   const [mistakes, setMistakes] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
-  const [entryScreenshot, setEntryScreenshot] = useState<string | undefined>(undefined);
-  const [exitScreenshot, setExitScreenshot] = useState<string | undefined>(undefined);
-  const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
 
+  const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedOk, setSavedOk] = useState(false);
@@ -219,7 +235,6 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     ]
   );
 
-  // Keep Risk (%) and Realized R synced automatically when price/lot/PnL change
   useEffect(() => {
     if (autoRisk.riskPercent !== null && autoRisk.riskPercent > 0) {
       setRiskPercent(String(autoRisk.riskPercent));
@@ -324,15 +339,15 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
 
   const handleChartFilePick = async (
     e: React.ChangeEvent<HTMLInputElement>,
-    slot: 'entry' | 'exit'
+    slot: 'before' | 'after'
   ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
       const compressed = await compressImageToDataUrl(file);
-      if (slot === 'entry') setEntryScreenshot(compressed);
-      else setExitScreenshot(compressed);
+      if (slot === 'before') setBeforeScreenshot(compressed);
+      else setAfterScreenshot(compressed);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to attach chart image.');
     }
@@ -396,21 +411,26 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
     const slNum = Number(stopLoss);
     const tpNum = Number(takeProfit);
     const lotNum = Number(lotSize);
+    const riskPctNum = Number(riskPercent);
 
     if (!eNum || eNum <= 0 || !slNum || slNum <= 0 || !tpNum || tpNum <= 0) {
       setError('Enter valid positive Entry, Stop Loss, and Take Profit levels.');
       return;
     }
     if (!lotNum || lotNum <= 0) {
-      setError('Enter a valid positive MT5 lot size.');
+      setError('Enter a valid positive Lot Size.');
+      return;
+    }
+    if (!Number.isFinite(riskPctNum) || riskPctNum <= 0 || riskPctNum > 100) {
+      setError('Enter a valid Risk % between 0.01 and 100.');
+      return;
+    }
+    if (pnlUsd.trim() === '' || !Number.isFinite(Number(pnlUsd))) {
+      setError('Enter your realized P&L ($).');
       return;
     }
 
     const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(tradeDate) ? tradeDate : eatStatus.dateKey;
-    const computedRiskPct =
-      autoRisk.riskPercent !== null && autoRisk.riskPercent > 0
-        ? Math.min(100, autoRisk.riskPercent)
-        : Number(riskPercent) || riskSettings.defaultRiskPercent;
 
     setSaving(true);
     try {
@@ -423,21 +443,23 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
         stopLoss: slNum,
         takeProfit: tpNum,
         lotSize: lotNum,
-        riskPercent: computedRiskPct,
-        pnlUsd: Number(pnlUsd || 0),
+        riskPercent: Math.round(riskPctNum * 100) / 100,
+        pnlUsd: Number(pnlUsd),
         rMultiple: Number(rMultiple || 0),
         outcome,
         partialCloseEnabled,
         partialTp1Percent: partialCloseEnabled ? Number(partialTp1Percent) || 50 : undefined,
         partialTp1R: partialCloseEnabled ? Number(partialTp1R) || 1.5 : undefined,
         runnerStatus: partialCloseEnabled ? runnerStatus : undefined,
-        setupTag: setupTag.trim() || 'OB + FVG',
+        setupTag: setupTag.trim() || 'Liquidity Sweep',
         confluences,
         mistakes,
         grade,
+        mood,
+        followedPlan,
         notes: notes.trim() || undefined,
-        mt5Screenshot: entryScreenshot,
-        tvScreenshot: exitScreenshot,
+        mt5Screenshot: beforeScreenshot,
+        tvScreenshot: afterScreenshot,
         tradeDate: safeDate,
       });
 
@@ -448,8 +470,10 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
       setPnlUsd('');
       setMistakes([]);
       setNotes('');
-      setEntryScreenshot(undefined);
-      setExitScreenshot(undefined);
+      setBeforeScreenshot(undefined);
+      setAfterScreenshot(undefined);
+      setMood('Calm');
+      setFollowedPlan(true);
       setPrefillNotice(null);
       window.setTimeout(() => setSavedOk(false), 2400);
     } catch (err) {
@@ -599,7 +623,7 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
 
         {calcOpen && (
           <div className="px-4 pb-4 pt-2 border-t border-[#1E293B] space-y-3">
-            <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
               {PAIRS.map((p) => (
                 <button
                   key={p}
@@ -644,7 +668,15 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
                   step="any"
                   value={calcEntry}
                   onChange={(e) => setCalcEntry(e.target.value)}
-                  placeholder={calcPair === 'XAUUSD' ? '2650.00' : calcPair === 'BTC' ? '95000' : '1.0850'}
+                  placeholder={
+                    calcPair === 'XAUUSD'
+                      ? '2650.00'
+                      : calcPair === 'BTC'
+                      ? '95000'
+                      : calcPair === 'USDJPY'
+                      ? '150.000'
+                      : '1.0850'
+                  }
                   className="w-full h-10 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
                 />
               </label>
@@ -655,7 +687,15 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
                   step="any"
                   value={calcSl}
                   onChange={(e) => setCalcSl(e.target.value)}
-                  placeholder={calcPair === 'XAUUSD' ? '2645.00' : calcPair === 'BTC' ? '94500' : '1.0830'}
+                  placeholder={
+                    calcPair === 'XAUUSD'
+                      ? '2645.00'
+                      : calcPair === 'BTC'
+                      ? '94500'
+                      : calcPair === 'USDJPY'
+                      ? '149.500'
+                      : '1.0830'
+                  }
                   className="w-full h-10 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
                 />
               </label>
@@ -688,15 +728,15 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
         )}
       </section>
 
-      {/* Manual Trade Entry Form */}
+      {/* 5-Point Trade Entry Form */}
       <form
         onSubmit={handleSubmit}
-        className="rounded-2xl bg-[#111827] border border-[#1E293B] p-4 sm:p-5 space-y-5"
+        className="rounded-2xl bg-[#111827] border border-[#1E293B] p-4 sm:p-5 space-y-6"
       >
         <div className="flex items-center justify-between gap-2">
           <div>
             <h1 className="font-display font-bold text-base text-slate-100">
-              Log Execution
+              5-Point Trade Execution Log
             </h1>
             <p className="text-xs text-slate-400">
               Tagging into{' '}
@@ -726,260 +766,317 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
           ))}
         </div>
 
-        {/* Pair & Direction */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-medium text-slate-400">Pair</span>
-            <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
-              {PAIRS.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setPair(p)}
-                  className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    pair === p
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {p}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="text-[11px] font-medium text-slate-400">Direction</span>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
-              {(['BUY', 'SELL'] as Direction[]).map((dir) => (
-                <button
-                  key={dir}
-                  type="button"
-                  onClick={() => setDirection(dir)}
-                  className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                    direction === dir
-                      ? dir === 'BUY'
-                        ? 'bg-sky-500/25 text-sky-300 border border-sky-500/40'
-                        : 'bg-rose-500/25 text-rose-300 border border-rose-500/40'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {dir}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Date, Session & Setup Tag */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <label className="space-y-1.5 block">
-            <span className="text-[11px] font-medium text-slate-400">Trade Date (EAT)</span>
-            <input
-              type="date"
-              required
-              value={tradeDate}
-              onChange={(e) => setTradeDate(e.target.value)}
-              className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-            />
-          </label>
-
-          <label className="space-y-1.5 block">
-            <span className="text-[11px] font-medium text-slate-400">Session (EAT)</span>
-            <select
-              value={session}
-              onChange={(e) => setSession(e.target.value as KillzoneSession)}
-              className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 text-sm focus:outline-none focus:border-emerald-500"
-            >
-              {SESSIONS.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="space-y-1.5 block">
-            <span className="text-[11px] font-medium text-slate-400">SMC Setup Tag</span>
-            <input
-              type="text"
-              maxLength={60}
-              value={setupTag}
-              onChange={(e) => setSetupTag(e.target.value)}
-              className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 text-sm focus:outline-none focus:border-emerald-500"
-            />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {SETUP_TAGS.filter((t) => t !== 'MT5 Import').map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              onClick={() => setSetupTag(tag)}
-              className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
-                setupTag === tag
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                  : 'bg-[#090D16] border-[#1E293B] text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {tag}
-            </button>
-          ))}
-        </div>
-
-        {/* Entry, SL, TP, Lot Size */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <label className="space-y-1 block">
-            <span className="text-[11px] text-slate-400">Entry Price</span>
-            <input
-              type="number"
-              step="any"
-              required
-              value={entryPrice}
-              onChange={(e) => setEntryPrice(e.target.value)}
-              placeholder="0.00"
-              className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-            />
-          </label>
-          <label className="space-y-1 block">
-            <span className="text-[11px] text-slate-400">Stop Loss</span>
-            <input
-              type="number"
-              step="any"
-              required
-              value={stopLoss}
-              onChange={(e) => setStopLoss(e.target.value)}
-              placeholder="0.00"
-              className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-            />
-          </label>
-          <label className="space-y-1 block">
-            <span className="text-[11px] text-slate-400">
-              Take Profit {autoRisk.plannedRR ? `(1:${autoRisk.plannedRR})` : ''}
-            </span>
-            <input
-              type="number"
-              step="any"
-              required
-              value={takeProfit}
-              onChange={(e) => setTakeProfit(e.target.value)}
-              placeholder="0.00"
-              className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-            />
-          </label>
-          <label className="space-y-1 block">
-            <span className="text-[11px] text-slate-400">Lot Size (MT5)</span>
-            <input
-              type="number"
-              step="0.01"
-              min="0.01"
-              required
-              value={lotSize}
-              onChange={(e) => setLotSize(e.target.value)}
-              className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-            />
-          </label>
-        </div>
-
-        {/* Live Auto Risk & R-Multiple Engine Strip */}
-        <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#090D16] border border-[#1E293B] p-3">
-          <div>
-            <p className="text-[10px] text-slate-400">Auto Dollar Risk</p>
-            <p className="font-mono-num text-sm font-bold text-rose-400 mt-0.5">
-              {autoRisk.dollarRisk !== null
-                ? `-${formatCurrency(autoRisk.dollarRisk, false)}`
-                : '—'}
-            </p>
-            {autoRisk.riskPercent !== null && (
-              <p className="font-mono-num text-[10px] text-slate-500">
-                {autoRisk.riskPercent.toFixed(2)}%
-                {autoRisk.stopLabel ? ` · ${autoRisk.stopLabel}` : ''}
-              </p>
-            )}
-          </div>
-
-          <div>
-            <p className="text-[10px] text-slate-400">Planned R:R</p>
-            <p
-              className={`font-mono-num text-sm font-bold mt-0.5 ${
-                autoRisk.plannedRR !== null && autoRisk.plannedRR >= 2
-                  ? 'text-emerald-400'
-                  : 'text-slate-200'
-              }`}
-            >
-              {autoRisk.plannedRR !== null ? `1:${autoRisk.plannedRR.toFixed(2)}` : '—'}
-            </p>
-            <p className="text-[10px] text-slate-500">From Entry / SL / TP</p>
-          </div>
-
-          <div>
-            <p className="text-[10px] text-slate-400">Realized R</p>
-            <p
-              className={`font-mono-num text-sm font-bold mt-0.5 ${
-                Number(rMultiple) > 0
-                  ? 'text-emerald-400'
-                  : Number(rMultiple) < 0
-                  ? 'text-rose-400'
-                  : 'text-slate-200'
-              }`}
-            >
-              {autoRisk.realizedR !== null
-                ? `${autoRisk.realizedR >= 0 ? '+' : ''}${autoRisk.realizedR.toFixed(2)}R`
-                : pnlUsd.trim() !== ''
-                ? `${Number(rMultiple) >= 0 ? '+' : ''}${Number(rMultiple).toFixed(2)}R`
-                : '—'}
-            </p>
-            <p className="text-[10px] text-slate-500">Net PnL ÷ Risk</p>
-          </div>
-        </div>
-
-        {/* SMC Confluence Score Checklist */}
-        <div className="space-y-2">
+        {/* STEP 1: THE SETUP */}
+        <div className="space-y-3.5 pt-2 border-t border-[#1E293B]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-200">
-              SMC Setup Grader
-            </span>
+            <h2 className="font-display font-bold text-sm text-slate-100">
+              1. The Setup
+            </h2>
             <span className="text-[11px] text-slate-400">
-              5 = A+ · 4 = A · 3 = B · ≤2 = C
+              Pair · Direction · Reason Tag
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {ALL_CONFLUENCES.map((item) => {
-              const checked = confluences.includes(item);
-              return (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => toggleConfluence(item)}
-                  className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                    checked
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
-                      : 'bg-[#090D16] border-[#1E293B] text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <span>{item}</span>
-                  <span
-                    className={`w-5 h-5 rounded-md flex items-center justify-center border ${
-                      checked
-                        ? 'bg-emerald-500 border-emerald-400 text-slate-950'
-                        : 'border-slate-700'
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2 space-y-1.5">
+              <span className="text-[11px] font-medium text-slate-400">Pair</span>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
+                {PAIRS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setPair(p)}
+                    className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      pair === p
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {checked && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
-                  </span>
-                </button>
-              );
-            })}
+                    {p}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-medium text-slate-400">Direction</span>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
+                {(['BUY', 'SELL'] as Direction[]).map((dir) => (
+                  <button
+                    key={dir}
+                    type="button"
+                    onClick={() => setDirection(dir)}
+                    className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      direction === dir
+                        ? dir === 'BUY'
+                          ? 'bg-sky-500/25 text-sky-300 border border-sky-500/40'
+                          : 'bg-rose-500/25 text-rose-300 border border-rose-500/40'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {dir}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="space-y-1.5 block">
+              <span className="text-[11px] font-medium text-slate-400">Trade Date (EAT)</span>
+              <input
+                type="date"
+                required
+                value={tradeDate}
+                onChange={(e) => setTradeDate(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-[11px] font-medium text-slate-400">Session (EAT)</span>
+              <select
+                value={session}
+                onChange={(e) => setSession(e.target.value as KillzoneSession)}
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 text-sm focus:outline-none focus:border-emerald-500"
+              >
+                {SESSIONS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-[11px] font-medium text-slate-400">Setup Reason</span>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={setupTag}
+                onChange={(e) => setSetupTag(e.target.value)}
+                placeholder="Liquidity Sweep"
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {SETUP_TAGS.filter((t) => t !== 'MT5 Import').map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => setSetupTag(tag)}
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                  setupTag === tag
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-[#090D16] border-[#1E293B] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {tag}
+              </button>
+            ))}
+          </div>
+
+          {/* SMC Confluence Grader */}
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-slate-400">
+                SMC Confluences (Auto-Grades Setup)
+              </span>
+              <span className="text-[11px] text-slate-500">
+                5 = A+ · 4 = A · 3 = B · ≤2 = C
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {ALL_CONFLUENCES.map((item) => {
+                const checked = confluences.includes(item);
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => toggleConfluence(item)}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-left text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      checked
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                        : 'bg-[#090D16] border-[#1E293B] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span className="truncate">{item}</span>
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                        checked
+                          ? 'bg-emerald-500 border-emerald-400 text-slate-950'
+                          : 'border-slate-700'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
-        {/* Outcome + Partial Close / Runner */}
-        <div className="space-y-3 pt-1 border-t border-[#1E293B]">
-          <div className="space-y-1.5">
+        {/* STEP 2: THE NUMBERS */}
+        <div className="space-y-3.5 pt-3 border-t border-[#1E293B]">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display font-bold text-sm text-slate-100">
+              2. The Numbers
+            </h2>
+            <span className="text-[11px] text-slate-400">
+              Entry · SL · TP · Risk % · P&amp;L
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-slate-400">Entry Price</span>
+              <input
+                type="number"
+                step="any"
+                required
+                value={entryPrice}
+                onChange={(e) => setEntryPrice(e.target.value)}
+                placeholder="0.00"
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-slate-400">Stop Loss</span>
+              <input
+                type="number"
+                step="any"
+                required
+                value={stopLoss}
+                onChange={(e) => setStopLoss(e.target.value)}
+                placeholder="0.00"
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-slate-400">
+                Take Profit {autoRisk.plannedRR ? `(1:${autoRisk.plannedRR})` : ''}
+              </span>
+              <input
+                type="number"
+                step="any"
+                required
+                value={takeProfit}
+                onChange={(e) => setTakeProfit(e.target.value)}
+                placeholder="0.00"
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-slate-400">Lot Size (MT5)</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                value={lotSize}
+                onChange={(e) => setLotSize(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-slate-400">Risk (%)</span>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={riskPercent}
+                onChange={(e) => setRiskPercent(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-slate-400">Realized P&amp;L ($)</span>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={pnlUsd}
+                onChange={(e) => handlePnlChange(e.target.value)}
+                placeholder="200.00"
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-slate-400">Realized R</span>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={rMultiple}
+                onChange={(e) => setRMultiple(e.target.value)}
+                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
+              />
+            </label>
+          </div>
+
+          {/* Live Auto Risk & R-Multiple Engine Strip */}
+          <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#090D16] border border-[#1E293B] p-3">
+            <div>
+              <p className="text-[10px] text-slate-400">Auto Dollar Risk</p>
+              <p className="font-mono-num text-sm font-bold text-rose-400 mt-0.5">
+                {autoRisk.dollarRisk !== null
+                  ? `-${formatCurrency(autoRisk.dollarRisk, false)}`
+                  : '—'}
+              </p>
+              {autoRisk.stopLabel && (
+                <p className="font-mono-num text-[10px] text-slate-500">
+                  {autoRisk.stopLabel}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <p className="text-[10px] text-slate-400">Planned R:R</p>
+              <p
+                className={`font-mono-num text-sm font-bold mt-0.5 ${
+                  autoRisk.plannedRR !== null && autoRisk.plannedRR >= 2
+                    ? 'text-emerald-400'
+                    : 'text-slate-200'
+                }`}
+              >
+                {autoRisk.plannedRR !== null ? `1:${autoRisk.plannedRR.toFixed(2)}` : '—'}
+              </p>
+              <p className="text-[10px] text-slate-500">From Entry / SL / TP</p>
+            </div>
+
+            <div>
+              <p className="text-[10px] text-slate-400">Realized R</p>
+              <p
+                className={`font-mono-num text-sm font-bold mt-0.5 ${
+                  Number(rMultiple) > 0
+                    ? 'text-emerald-400'
+                    : Number(rMultiple) < 0
+                    ? 'text-rose-400'
+                    : 'text-slate-200'
+                }`}
+              >
+                {autoRisk.realizedR !== null
+                  ? `${autoRisk.realizedR >= 0 ? '+' : ''}${autoRisk.realizedR.toFixed(2)}R`
+                  : pnlUsd.trim() !== ''
+                  ? `${Number(rMultiple) >= 0 ? '+' : ''}${Number(rMultiple).toFixed(2)}R`
+                  : '—'}
+              </p>
+              <p className="text-[10px] text-slate-500">Net PnL ÷ Risk</p>
+            </div>
+          </div>
+
+          {/* Outcome Quick-Fill */}
+          <div className="space-y-2">
             <span className="text-[11px] font-medium text-slate-400">
-              Outcome (Supports Partial Close + Runner)
+              Outcome Quick-Fill
             </span>
             <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
               {(
@@ -1010,230 +1107,284 @@ export const LogTradeView: React.FC<LogTradeViewProps> = ({
                 </button>
               ))}
             </div>
-          </div>
 
-          {partialCloseEnabled && (
-            <div className="rounded-xl bg-[#090D16] border border-teal-500/30 p-3 space-y-2.5">
-              <p className="text-[11px] font-semibold text-teal-300">
-                Partial Close &amp; Runner Breakdown
-              </p>
-              <div className="grid grid-cols-3 gap-2">
-                <label className="space-y-1 block">
-                  <span className="text-[10px] text-slate-400">TP1 Closed (%)</span>
-                  <input
-                    type="number"
-                    min="10"
-                    max="95"
-                    value={partialTp1Percent}
-                    onChange={(e) =>
-                      updatePartialCalc(e.target.value, partialTp1R, runnerStatus)
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-[#111827] border border-[#1E293B] text-slate-100 font-mono-num text-xs focus:outline-none focus:border-teal-500"
-                  />
-                </label>
-                <label className="space-y-1 block">
-                  <span className="text-[10px] text-slate-400">TP1 Multiple (R)</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={partialTp1R}
-                    onChange={(e) =>
-                      updatePartialCalc(partialTp1Percent, e.target.value, runnerStatus)
-                    }
-                    className="w-full h-9 px-2.5 rounded-lg bg-[#111827] border border-[#1E293B] text-slate-100 font-mono-num text-xs focus:outline-none focus:border-teal-500"
-                  />
-                </label>
-                <label className="space-y-1 block">
-                  <span className="text-[10px] text-slate-400">Runner</span>
-                  <select
-                    value={runnerStatus}
-                    onChange={(e) =>
-                      updatePartialCalc(
-                        partialTp1Percent,
-                        partialTp1R,
-                        e.target.value as RunnerStatus
-                      )
-                    }
-                    className="w-full h-9 px-2 rounded-lg bg-[#111827] border border-[#1E293B] text-slate-100 text-xs focus:outline-none focus:border-teal-500"
-                  >
-                    <option value="BE">Break-Even</option>
-                    <option value="TP2">Hit TP2</option>
-                    <option value="OPEN">Still Open</option>
-                    <option value="STOPPED">Stopped Out</option>
-                  </select>
-                </label>
+            {partialCloseEnabled && (
+              <div className="rounded-xl bg-[#090D16] border border-teal-500/30 p-3 space-y-2.5">
+                <p className="text-[11px] font-semibold text-teal-300">
+                  Partial Close &amp; Runner Breakdown
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="space-y-1 block">
+                    <span className="text-[10px] text-slate-400">TP1 Closed (%)</span>
+                    <input
+                      type="number"
+                      min="10"
+                      max="95"
+                      value={partialTp1Percent}
+                      onChange={(e) =>
+                        updatePartialCalc(e.target.value, partialTp1R, runnerStatus)
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg bg-[#111827] border border-[#1E293B] text-slate-100 font-mono-num text-xs focus:outline-none focus:border-teal-500"
+                    />
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-[10px] text-slate-400">TP1 Multiple (R)</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={partialTp1R}
+                      onChange={(e) =>
+                        updatePartialCalc(partialTp1Percent, e.target.value, runnerStatus)
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg bg-[#111827] border border-[#1E293B] text-slate-100 font-mono-num text-xs focus:outline-none focus:border-teal-500"
+                    />
+                  </label>
+                  <label className="space-y-1 block">
+                    <span className="text-[10px] text-slate-400">Runner</span>
+                    <select
+                      value={runnerStatus}
+                      onChange={(e) =>
+                        updatePartialCalc(
+                          partialTp1Percent,
+                          partialTp1R,
+                          e.target.value as RunnerStatus
+                        )
+                      }
+                      className="w-full h-9 px-2 rounded-lg bg-[#111827] border border-[#1E293B] text-slate-100 text-xs focus:outline-none focus:border-teal-500"
+                    >
+                      <option value="BE">Break-Even</option>
+                      <option value="TP2">Hit TP2</option>
+                      <option value="OPEN">Still Open</option>
+                      <option value="STOPPED">Stopped Out</option>
+                    </select>
+                  </label>
+                </div>
               </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <label className="space-y-1 block">
-              <span className="text-[11px] text-slate-400">Risk (%)</span>
-              <input
-                type="number"
-                step="0.01"
-                value={riskPercent}
-                onChange={(e) => setRiskPercent(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-[11px] text-slate-400">Realized R</span>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={rMultiple}
-                onChange={(e) => setRMultiple(e.target.value)}
-                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </label>
-            <label className="space-y-1 block">
-              <span className="text-[11px] text-slate-400">Net PnL ($)</span>
-              <input
-                type="number"
-                step="0.01"
-                required
-                value={pnlUsd}
-                onChange={(e) => handlePnlChange(e.target.value)}
-                placeholder="200.00"
-                className="w-full h-11 px-3 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 font-mono-num text-sm focus:outline-none focus:border-emerald-500"
-              />
-            </label>
+            )}
           </div>
         </div>
 
-        {/* Execution Mistakes Tagging */}
-        <div className="space-y-2">
+        {/* STEP 3: BEFORE & AFTER SCREENSHOTS */}
+        <div className="space-y-3 pt-3 border-t border-[#1E293B]">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-200">
-              Execution Mistakes (Optional)
-            </span>
+            <h2 className="font-display font-bold text-sm text-slate-100">
+              3. Before &amp; After Screenshots
+            </h2>
             <span className="text-[11px] text-slate-400">
-              {mistakes.length === 0 ? 'Clean execution' : `${mistakes.length} tagged`}
+              Marked-Up Entry &amp; Closed Chart
             </span>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {MISTAKE_TAGS.map((tag) => {
-              const active = mistakes.includes(tag);
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-200">
+                  Before Entry (Marked-Up)
+                </span>
+                {beforeScreenshot && (
+                  <button
+                    type="button"
+                    onClick={() => setBeforeScreenshot(undefined)}
+                    className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              {beforeScreenshot ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenLightbox(
+                      [{ src: beforeScreenshot, label: `${pair} Before Entry` }],
+                      0
+                    )
+                  }
+                  className="w-full h-28 rounded-lg overflow-hidden border border-[#1E293B] cursor-pointer"
+                >
+                  <img
+                    src={beforeScreenshot}
+                    alt="Before entry chart preview"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ) : (
+                <label className="h-20 rounded-lg border border-dashed border-slate-700 hover:border-emerald-500/50 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-emerald-300 text-xs cursor-pointer transition-colors">
+                  <ImagePlus className="w-4 h-4" />
+                  <span>Upload Before Entry Chart</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleChartFilePick(e, 'before')}
+                  />
+                </label>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-200">
+                  After Close (Result)
+                </span>
+                {afterScreenshot && (
+                  <button
+                    type="button"
+                    onClick={() => setAfterScreenshot(undefined)}
+                    className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              {afterScreenshot ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenLightbox(
+                      [{ src: afterScreenshot, label: `${pair} After Close` }],
+                      0
+                    )
+                  }
+                  className="w-full h-28 rounded-lg overflow-hidden border border-[#1E293B] cursor-pointer"
+                >
+                  <img
+                    src={afterScreenshot}
+                    alt="After close chart preview"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ) : (
+                <label className="h-20 rounded-lg border border-dashed border-slate-700 hover:border-sky-500/50 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-sky-300 text-xs cursor-pointer transition-colors">
+                  <ImagePlus className="w-4 h-4" />
+                  <span>Upload After Close Chart</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleChartFilePick(e, 'after')}
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* STEP 4: HOW YOU FELT */}
+        <div className="space-y-2.5 pt-3 border-t border-[#1E293B]">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display font-bold text-sm text-slate-100">
+              4. How You Felt
+            </h2>
+            <span className="text-[11px] text-slate-400">Single-tap state</span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
+            {TRADE_MOODS.map((m) => {
+              const active = mood === m;
               return (
                 <button
-                  key={tag}
+                  key={m}
                   type="button"
-                  onClick={() => toggleMistake(tag)}
-                  className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                  onClick={() => setMood(m)}
+                  className={`min-h-[42px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     active
-                      ? 'bg-rose-500/18 border-rose-500/45 text-rose-200'
-                      : 'bg-[#090D16] border-[#1E293B] text-slate-400 hover:text-slate-200'
+                      ? m === 'Calm'
+                        ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/40'
+                        : m === 'Rushed'
+                        ? 'bg-amber-500/25 text-amber-300 border border-amber-500/40'
+                        : 'bg-rose-500/25 text-rose-300 border border-rose-500/40'
+                      : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {tag}
+                  {m}
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Local Entry & Exit Chart Screenshots */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-300">Entry Chart (Local)</span>
-              {entryScreenshot && (
-                <button
-                  type="button"
-                  onClick={() => setEntryScreenshot(undefined)}
-                  className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
-                >
-                  Remove
-                </button>
-              )}
-            </div>
-            {entryScreenshot ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenLightbox([{ src: entryScreenshot, label: `${pair} Entry Chart` }], 0)
-                }
-                className="w-full h-28 rounded-lg overflow-hidden border border-[#1E293B] cursor-pointer"
-              >
-                <img
-                  src={entryScreenshot}
-                  alt="Entry chart preview"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </button>
-            ) : (
-              <label className="h-20 rounded-lg border border-dashed border-slate-700 hover:border-emerald-500/50 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-emerald-300 text-xs cursor-pointer transition-colors">
-                <ImagePlus className="w-4 h-4" />
-                <span>Attach Entry Chart</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handleChartFilePick(e, 'entry')}
-                />
-              </label>
-            )}
+        {/* STEP 5: FOLLOWED YOUR PLAN? */}
+        <div className="space-y-3 pt-3 border-t border-[#1E293B]">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display font-bold text-sm text-slate-100">
+              5. Followed Your Plan?
+            </h2>
+            <span className="text-[11px] text-slate-400">
+              Sorts into Weekly Review buckets
+            </span>
           </div>
 
-          <div className="rounded-xl bg-[#090D16] border border-[#1E293B] p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-300">Exit Chart (Local)</span>
-              {exitScreenshot && (
-                <button
-                  type="button"
-                  onClick={() => setExitScreenshot(undefined)}
-                  className="text-[11px] text-rose-400 hover:text-rose-300 cursor-pointer"
-                >
-                  Remove
-                </button>
-              )}
-            </div>
-            {exitScreenshot ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenLightbox([{ src: exitScreenshot, label: `${pair} Exit Chart` }], 0)
-                }
-                className="w-full h-28 rounded-lg overflow-hidden border border-[#1E293B] cursor-pointer"
-              >
-                <img
-                  src={exitScreenshot}
-                  alt="Exit chart preview"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </button>
-            ) : (
-              <label className="h-20 rounded-lg border border-dashed border-slate-700 hover:border-sky-500/50 flex flex-col items-center justify-center gap-1 text-slate-400 hover:text-sky-300 text-xs cursor-pointer transition-colors">
-                <ImagePlus className="w-4 h-4" />
-                <span>Attach Exit Chart</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handleChartFilePick(e, 'exit')}
-                />
-              </label>
-            )}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#090D16] border border-[#1E293B]">
+            <button
+              type="button"
+              onClick={() => setFollowedPlan(true)}
+              className={`min-h-[44px] rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                followedPlan
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Check className="w-4 h-4" />
+              <span>Yes — Followed Plan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFollowedPlan(false)}
+              className={`min-h-[44px] rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                !followedPlan
+                  ? 'bg-rose-500 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <X className="w-4 h-4" />
+              <span>No — Broke Plan</span>
+            </button>
           </div>
+
+          {!followedPlan && (
+            <div className="space-y-2 pt-1">
+              <span className="text-[11px] font-medium text-rose-300">
+                Rule Broken Tags (Optional)
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {MISTAKE_TAGS.map((tag) => {
+                  const active = mistakes.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => toggleMistake(tag)}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-rose-500/18 border-rose-500/45 text-rose-200'
+                          : 'bg-[#090D16] border-[#1E293B] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <label className="space-y-1.5 block">
+            <span className="text-[11px] font-medium text-slate-400">
+              Execution Notes (Optional)
+            </span>
+            <textarea
+              rows={2}
+              maxLength={2000}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Liquidity sweep timing, CHoCH confirmation, lesson..."
+              className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 text-xs focus:outline-none focus:border-emerald-500 resize-none"
+            />
+          </label>
         </div>
-
-        <label className="space-y-1.5 block">
-          <span className="text-[11px] font-medium text-slate-400">
-            Execution Notes
-          </span>
-          <textarea
-            rows={2}
-            maxLength={2000}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Liquidity sweep timing, CHoCH confirmation, mindset..."
-            className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-[#1E293B] text-slate-100 text-xs focus:outline-none focus:border-emerald-500 resize-none"
-          />
-        </label>
 
         {error && (
           <p className="text-xs text-rose-300 bg-rose-500/15 border border-rose-500/30 rounded-xl px-3 py-2">
