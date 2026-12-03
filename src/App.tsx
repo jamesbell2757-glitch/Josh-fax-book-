@@ -525,7 +525,12 @@ export default function App() {
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Sign-in popup was blocked by your browser. Allow popups and tap Sign In again.');
       } else if (code === 'auth/unauthorized-domain') {
-        setAuthError('This domain is not authorized for Google Sign-In in Firebase.');
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          host
+            ? `Domain "${host}" is not authorized for Google Sign-In in Firebase. Add it under Authentication → Settings → Authorized domains, or continue in local offline mode.`
+            : 'This domain is not authorized for Google Sign-In in Firebase. Add it under Authentication → Settings → Authorized domains, or continue in local offline mode.'
+        );
       } else {
         setAuthError('Google Sign-In could not be completed. Please try again.');
       }
@@ -1021,11 +1026,11 @@ export default function App() {
 
         {authError && !drawerOpen && (
           <div className="bg-rose-500/15 border-b border-rose-500/30 px-4 py-2 flex items-center justify-between gap-3 text-xs text-rose-200">
-            <span className="max-w-6xl mx-auto flex-1">{authError}</span>
+            <span className="max-w-6xl mx-auto flex-1 break-words">{authError}</span>
             <button
               type="button"
               onClick={() => setAuthError(null)}
-              className="text-rose-300 hover:text-white font-semibold shrink-0"
+              className="text-rose-300 hover:text-white font-semibold shrink-0 cursor-pointer"
             >
               Dismiss
             </button>
